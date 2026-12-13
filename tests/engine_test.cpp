@@ -59,7 +59,11 @@ void suite(bool native) {
     r = e->submit(o);
     check(r.reason == Reason::Invalid && r.fill_price == 0 && r.position == 15, "invalid side=0");
 
-    o.side = 1; o.bid = 10005; o.ask = 10002;
+    o.side = 1; o.bid = 0; o.ask = 10002;
+    r = e->submit(o);
+    check(r.reason == Reason::Invalid && r.fill_price == 0 && r.position == 15, "invalid bid=0");
+
+    o.bid = 10005; o.ask = 10002;
     r = e->submit(o);
     check(r.reason == Reason::Invalid && r.fill_price == 0 && r.position == 15, "invalid crossed");
 
@@ -105,6 +109,41 @@ void suite(bool native) {
     check(r.reason == Reason::Notional && r.fill_price == 0 && r.position == 10, "boundary notional +10");
     r = b->submit(Order{4, 3, max_price - 5, max_price, 10, 1}); // max_price * 10 = 10^10, no int64 overflow
     check(r.reason == Reason::Notional && r.fill_price == 0 && r.position == 10, "max_price no overflow");
+
+    // Instrument-specific custom limits (NASDAQ US100.cash, scale=100, exact 0.01 precision)
+    Limits nasdaq{10, 20, 200, 13200000};
+    auto nq = make_transport(native, nasdaq);
+    // Normal BUY fill: 26317.14 / 26318.59 (spread=145 <= 200, notional=13,159,295 <= 13,200,000)
+    r = nq->submit(Order{1, 0, 2631714, 2631859, 5, 1});
+    check(r.reason == Reason::Filled && r.fill_price == 2631859 && r.position == 5, "nasdaq buy fill");
+    // Exact boundary spread==200 and notional==13,200,000
+    r = nq->submit(Order{2, 10, 2639800, 2640000, 5, 1});
+    check(r.reason == Reason::Filled && r.fill_price == 2640000 && r.position == 10, "nasdaq boundary fill");
+    // Wide spread reject (201 > 200) must not mutate position
+    r = nq->submit(Order{3, 20, 2631700, 2631901, 5, 1});
+    check(r.reason == Reason::Spread && r.fill_price == 0 && r.position == 10, "nasdaq spread reject");
+    // Notional reject (5 * 2,640,001 = 13,200,005 > 13,200,000) must not mutate position
+    r = nq->submit(Order{4, 30, 2639856, 2640001, 5, 1});
+    check(r.reason == Reason::Notional && r.fill_price == 0 && r.position == 10, "nasdaq notional reject");
+    // Quantity reject (50 > 10) must not mutate position
+    r = nq->submit(Order{5, 40, 2631714, 2631859, 50, 1});
+    check(r.reason == Reason::Quantity && r.fill_price == 0 && r.position == 10, "nasdaq qty reject");
+    // Normal SELL fill at bid
+    r = nq->submit(Order{6, 50, 2631714, 2631859, 5, -1});
+    check(r.reason == Reason::Filled && r.fill_price == 2631714 && r.position == 5, "nasdaq sell fill");
+    // Reach +20 and verify position reject
+    for (int i = 0; i < 3; ++i) {
+        r = nq->submit(Order{7 + i, 60 + i, 2631714, 2631859, 5, 1});
+        check(r.reason == Reason::Filled && r.position == 10 + i * 5, "nasdaq climb to +20");
+    }
+    r = nq->submit(Order{10, 70, 2631714, 2631859, 5, 1});
+    check(r.reason == Reason::Position && r.fill_price == 0 && r.position == 20, "nasdaq pos limit +20");
+
+    // Max-bound overflow safety: max_quantity * max_price = 10^15 fits in int64_t
+    Limits huge{max_quantity, max_quantity, max_price, max_price * max_quantity};
+    auto h = make_transport(native, huge);
+    r = h->submit(Order{1, 0, max_price, max_price, max_quantity, 1});
+    check(r.reason == Reason::Filled && r.fill_price == max_price && r.position == max_quantity, "max bound fill");
 }
 
 int main() {
