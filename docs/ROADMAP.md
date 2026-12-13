@@ -6,6 +6,16 @@ Hedef: 10 saatlik sprint + teslim tamponu. Başlangıç kodu mevcut; sıfırdan 
 
 Tek kişi `feat/common-foundation` branch'ini yönetir, diğeri review/pair yapar. Mevcut uçtan uca akış çalıştırılır; mimari, CSV v1 ve risk limitleri incelenir. `python scripts/verify_host.py` geçmeli; QNX SDK/target erişimi ve veri izinleri kontrol edilmeli. GitHub repo, CI ve PR akışı hazırlanır. Kullanıcının açık onayı olmadan Phase 1'e geçilmez. Onay sonrası ortak PR main'e merge edilir, aynı commit üzerinden iki kişi ayrılır.
 
+### Güncel durum, engeller ve Phase 1 giriş koşulları
+- **Tamamlananlar**: `main` ve `feat/common-foundation` GitHub'a push edildi; `host (ubuntu-latest)` ve `host (windows-latest)` GitHub Actions CI kontrolleri geçti; C++ risk testleri ve derleme uyarıları giderildi.
+- **Kalan Phase 0 görevleri**:
+  1. `feat/common-foundation` -> `main` PR açılması, review ve CI sonrası merge.
+  2. QNX SDP 8.0 + x86_64 QEMU kurulumu (manuel **myQNX** hesabı, QNX Everywhere ticari olmayan lisans aktivasyonu ve QNX Software Center / `qlicense` gerektirir).
+- **Phase 1 giriş koşulları**:
+  1. `feat/common-foundation` PR'ı `main`'e merge edilmiş olmalı ve kullanıcı açık onay vermeli.
+  2. QNX SDP 8.0 kurulumu ve x86_64 QEMU hedefi erişilebilir olmalı (veya Person 1'in ilk görevi olarak blokaj kaldırılmalı).
+  3. Gerçek MT5 tick verisi kullanılacaksa kaynak/lisans izni ve `--scale` değeri netleştirilmeli; aksi halde sentetik veri açıkça etiketlenmeli.
+
 ## Phase 1 — paralel geliştirme (1–8 saat)
 
 | Süre | Kişi 1 — Motor & QNX | Kişi 2 — Veri & demo | Ortak kapı |
