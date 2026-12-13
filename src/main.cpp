@@ -11,14 +11,17 @@ std::int64_t integer(const std::string& s){size_t n=0; auto x=std::stoll(s,&n); 
 std::vector<Tick> load(const std::string& path){
     std::ifstream f(path); if(!f)throw std::runtime_error("Cannot open input");
     std::string line; if(!std::getline(f,line))throw std::runtime_error("Empty input");
-    if(!line.empty()&&line.back()=='\r')line.pop_back(); if(line!="ts_ms,bid_ticks,ask_ticks")throw std::runtime_error("Invalid CSV header");
+    if(!line.empty()&&line.back()=='\r')line.pop_back();
+    if(line!="ts_ms,bid_ticks,ask_ticks")throw std::runtime_error("Invalid CSV header");
     std::vector<Tick> ticks; while(std::getline(f,line)){
-        if(!line.empty()&&line.back()=='\r')line.pop_back(); if(line.empty())continue;
+        if(!line.empty()&&line.back()=='\r')line.pop_back();
+        if(line.empty())continue;
         std::stringstream ss(line);std::string a,b,c;
         if(!std::getline(ss,a,',')||!std::getline(ss,b,',')||!std::getline(ss,c)||c.find(',')!=std::string::npos)throw std::runtime_error("Invalid tick row");
         Tick t{integer(a),integer(b),integer(c)};
         if(t.ts_ms<0||t.bid<=0||t.ask<t.bid||t.ask>max_price||(!ticks.empty()&&t.ts_ms<ticks.back().ts_ms))throw std::runtime_error("Invalid or unordered tick");
-        if(ticks.size()>=1000000)throw std::runtime_error("Input exceeds 1 million ticks");ticks.push_back(t);
+        if(ticks.size()>=1000000)throw std::runtime_error("Input exceeds 1 million ticks");
+        ticks.push_back(t);
     } if(ticks.empty())throw std::runtime_error("No ticks");return ticks;
 }
 int main(int argc,char**argv){try{
