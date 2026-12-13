@@ -1,28 +1,155 @@
-import csv, tempfile, unittest, sys
+import csv
+import json
+import sys
+import tempfile
+import unittest
 from pathlib import Path
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tools'))
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
+from benchmark import analyze_directory
 from import_mt5 import convert
-from report import summarize,render
-from verify_run import verify,compare
+from report import render, render_dashboard, summarize
+from verify_run import FIELDS, compare, verify, verify_meta
+
+
+def _make_row(order_id=1, ts_ms=0, side='BUY', qty=5, bid=10000, ask=10002,
+              result='FILLED', fill=10002, pos=5, lat=2000, budget=1000,
+              platform='Linux', mode='direct', source='synthetic', run=1):
+    miss = int(lat > budget * 1000)
+    return dict(
+        platform=platform, mode=mode, source=source, run=str(run),
+        order_id=str(order_id), ts_ms=str(ts_ms), side=side, qty=str(qty),
+        bid_ticks=str(bid), ask_ticks=str(ask), result=result,
+        fill_ticks=str(fill), position=str(pos), latency_ns=str(lat),
+        budget_us=str(budget), deadline_miss=str(miss),
+    )
+
+
+def _make_meta(rows, limits=None, replay_mode='fast', kill_at=-1, recover_at=-1):
+    limits = limits or dict(profile='default', max_order=10, max_position=20, max_spread=10, max_notional=2000000)
+    reasons = {k: 0 for k in ('FILLED', 'INVALID', 'SPREAD', 'QUANTITY', 'NOTIONAL', 'POSITION', 'KILL_SWITCH')}
+    for r in rows:
+        reasons[r['result']] += 1
+    first = rows[0]
+    return {
+        'platform': first['platform'],
+        'mode': first['mode'],
+        'source': first['source'],
+        'repeat': 1,
+        'budget_us': int(first['budget_us']),
+        'replay_mode': replay_mode,
+        'limits': limits,
+        'scheduling': {
+            'requested_policy': 'default', 'requested_priority': -1,
+            'effective_policy': 'rr' if first['platform'] == 'QNX' else 'default',
+            'effective_priority': 10 if first['platform'] == 'QNX' else -1,
+            'applied': False, 'note': 'test',
+        },
+        'stress': {'workers': 0, 'intensity': 50, 'duration_ms': 1000, 'elapsed_ms': 0, 'iterations': 0},
+        'kill_switch': {'kill_at_tick': kill_at, 'recover_at_tick': recover_at, 'transitions': []},
+        'summary': {
+            'events': len(rows),
+            'filled': reasons['FILLED'],
+            'rejected': len(rows) - reasons['FILLED'],
+            'budget_misses': sum(int(r['deadline_miss']) for r in rows),
+            'wall_clock_ms': 1.0,
+            'throughput_ops_per_sec': len(rows) * 1000.0,
+            'reasons': reasons,
+        },
+        'submit_latency_ns': {'p50': 2000, 'p95': 2000, 'p99': 2000, 'max': 2000, 'mean': 2000.0},
+        'queue_delay_ns': {'measured': replay_mode != 'fast', 'p50': 0, 'p95': 0, 'p99': 0, 'max': 0, 'mean': 0.0},
+    }
+
+
 class Tools(unittest.TestCase):
     def test_import(self):
         with tempfile.TemporaryDirectory() as d:
-            p=Path(d)/'in.csv';o=Path(d)/'out.csv'
+            p = Path(d) / 'in.csv'
+            o = Path(d) / 'out.csv'
             p.write_text('<DATE>\t<TIME>\t<BID>\t<ASK>\n2026.12.01\t10:00:00.000\t100.01\t100.03\n2026.12.01\t10:00:00.010\t100.02\t\n')
-            self.assertEqual(convert(p,o,100,10),2);self.assertEqual(o.read_text(),'ts_ms,bid_ticks,ask_ticks\n0,10001,10003\n10,10002,10003\n')
+            self.assertEqual(convert(p, o, 100, 10), 2)
+            self.assertEqual(o.read_text(), 'ts_ms,bid_ticks,ask_ticks\n0,10001,10003\n10,10002,10003\n')
+
     def test_reject_ohlc(self):
         with tempfile.TemporaryDirectory() as d:
-            p=Path(d)/'in.csv';p.write_text('date,time,open,close\n2026.12.01,10:00:00,10,11\n')
-            with self.assertRaises(ValueError):convert(p,Path(d)/'out.csv',100,10)
+            p = Path(d) / 'in.csv'
+            p.write_text('date,time,open,close\n2026.12.01,10:00:00,10,11\n')
+            with self.assertRaises(ValueError):
+                convert(p, Path(d) / 'out.csv', 100, 10)
+
     def test_report(self):
-        r=dict(platform='Linux',mode='direct',source='synthetic',budget_us='1',latency_ns='2000',deadline_miss='1',result='FILLED',order_id='1',side='BUY',qty='5',position='5')
-        self.assertEqual(summarize([r])['p99'],2);self.assertEqual(summarize([r])['miss'],1);self.assertIn('Simulated execution',render([r]))
+        r = dict(platform='Linux', mode='direct', source='synthetic', budget_us='1', latency_ns='2000', deadline_miss='1', result='FILLED', order_id='1', side='BUY', qty='5', position='5')
+        self.assertEqual(summarize([r])['p99'], 2)
+        self.assertEqual(summarize([r])['miss'], 1)
+        self.assertIn('Simulated execution', render([r]))
+
     def test_verify_audit(self):
-        r=dict(platform='Linux',mode='direct',source='synthetic',run='1',order_id='1',ts_ms='0',side='BUY',qty='5',bid_ticks='10000',ask_ticks='10002',result='FILLED',fill_ticks='10002',position='5',latency_ns='2000',budget_us='1',deadline_miss='1')
-        self.assertEqual(verify([r]),1)
-        self.assertEqual(compare([r],[dict(r,latency_ns='500',deadline_miss='0')]),1)
-        with self.assertRaises(ValueError):verify([dict(r,position='6')])
-        with self.assertRaises(ValueError):verify([dict(r,deadline_miss='0')])
-        with self.assertRaises(ValueError):verify([dict(r,mode='native')])
-        with self.assertRaises(ValueError):compare([r],[dict(r,source='historical')])
-if __name__=='__main__':unittest.main()
+        r = dict(platform='Linux', mode='direct', source='synthetic', run='1', order_id='1', ts_ms='0', side='BUY', qty='5', bid_ticks='10000', ask_ticks='10002', result='FILLED', fill_ticks='10002', position='5', latency_ns='2000', budget_us='1', deadline_miss='1')
+        self.assertEqual(verify([r]), 1)
+        self.assertEqual(compare([r], [dict(r, latency_ns='500', deadline_miss='0')]), 1)
+        with self.assertRaises(ValueError):
+            verify([dict(r, position='6')])
+        with self.assertRaises(ValueError):
+            verify([dict(r, deadline_miss='0')])
+        with self.assertRaises(ValueError):
+            verify([dict(r, mode='native')])
+        with self.assertRaises(ValueError):
+            compare([r], [dict(r, source='historical')])
+
+    def test_verify_nasdaq_limits_and_kill_switch(self):
+        rows = [
+            _make_row(1, 0, 'BUY', 5, 2631714, 2631859, 'FILLED', 2631859, 5, 1000, source='historical'),
+            _make_row(2, 1, 'BUY', 5, 2631714, 2631859, 'KILL_SWITCH', 0, 5, 1000, source='historical'),
+            _make_row(3, 2, 'SELL', 5, 2631714, 2631859, 'FILLED', 2631714, 0, 1000, source='historical'),
+            _make_row(4, 3, 'BUY', 5, 2640100, 2640245, 'NOTIONAL', 0, 0, 1000, source='historical'),
+        ]
+        self.assertEqual(
+            verify(rows, max_order=10, max_position=20, max_spread=200, max_notional=13200000, kill_at_tick=1, recover_at_tick=2),
+            4,
+        )
+        # Mutating position during kill switch must fail
+        bad = [dict(x) for x in rows]
+        bad[1]['position'] = '10'
+        with self.assertRaises(ValueError):
+            verify(bad, max_order=10, max_position=20, max_spread=200, max_notional=13200000, kill_at_tick=1, recover_at_tick=2)
+
+    def test_verify_meta_contract(self):
+        rows = [_make_row(1, 0, 'BUY', 5, 10000, 10002, 'FILLED', 10002, 5, 2000)]
+        meta = _make_meta(rows)
+        self.assertTrue(verify_meta(meta, rows))
+        # Inconsistent queue_delay_ns.measured for fast mode must fail
+        bad_qd = json.loads(json.dumps(meta))
+        bad_qd['queue_delay_ns']['measured'] = True
+        with self.assertRaises(ValueError):
+            verify_meta(bad_qd, rows)
+        # Missing key must fail
+        bad_missing = dict(meta)
+        del bad_missing['scheduling']
+        with self.assertRaises(ValueError):
+            verify_meta(bad_missing, rows)
+
+    def test_benchmark_and_13_section_offline_dashboard(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d)
+            rows_d = [_make_row(1, 0, 'BUY', 5, 10000, 10002, 'FILLED', 10002, 5, 500, platform='QNX', mode='direct')]
+            rows_n = [_make_row(1, 0, 'BUY', 5, 10000, 10002, 'FILLED', 10002, 5, 20000, platform='QNX', mode='native')]
+            for name, rows in (('syn_direct', rows_d), ('syn_native', rows_n)):
+                with (p / f'{name}.csv').open('w', newline='', encoding='utf-8') as f:
+                    w = csv.DictWriter(f, fieldnames=FIELDS)
+                    w.writeheader()
+                    w.writerows(rows)
+                (p / f'{name}.json').write_text(json.dumps(_make_meta(rows)), encoding='utf-8')
+
+            summary = analyze_directory(p, budgets_us=[50, 100, 1000])
+            self.assertEqual(len(summary['runs']), 2)
+            self.assertTrue(all(v['status'] == 'PASS' for v in summary['verdicts']))
+            html_out = render_dashboard(summary)
+            for idx in range(1, 14):
+                self.assertIn(f'id="sec-{idx}"', html_out)
+            self.assertNotIn('https://', html_out)
+            self.assertNotIn('http://', html_out)
+            self.assertIn('Simulated execution only', html_out)
+
+
+if __name__ == '__main__':
+    unittest.main()
