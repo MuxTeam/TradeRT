@@ -10,7 +10,7 @@ One person operates the shared integration branch `feat/common-foundation`; the 
 
 ## Phase 1: split after explicit approval
 
-Both clone/pull latest main. Person 1 creates `feat/core-qnx`; Person 2 creates `feat/data-dashboard`. Each commits independently and opens a PR to main. Use `git fetch origin` and `git merge origin/main` on feature branches; no force-push. Review each other's PR and merge after required checks. Do not push directly to main after setup. Delete merged branches. Shared contract changes require joint approval and one coordinated PR. See ROADMAP for ownership.
+Both clone/pull latest main. Person 1 creates `feat/core-data-qnx`; Person 2 creates `feat/benchmark-dashboard`. Each commits independently and opens a PR to main. Use `git fetch origin` and `git merge origin/main` on feature branches; no force-push. Review each other's PR and merge after required checks. Do not push directly to main after setup. Delete merged branches. Shared contract changes require joint approval and one coordinated PR. See ROADMAP for ownership.
 
 ## Repository settings (maintainer, GitHub UI)
 - Default branch main; prefer squash merge and auto-delete head branches.

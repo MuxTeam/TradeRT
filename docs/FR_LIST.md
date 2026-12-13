@@ -4,7 +4,7 @@ Status: common foundation implementation on host unless specified. Ownership app
 
 | ID | Requirement | Priority | Owner | Acceptance |
 |---|---|---|---|---|
-| FR-01 | MT5 tick CSV normalization | P0 | 2 | Exact integer prices, relative ms, sparse quotes carried forward; reject OHLC |
+| FR-01 | MT5 tick CSV normalization & provenance | P0 | 1 | Exact integer prices, relative ms, sparse quotes carried forward; reject OHLC |
 | FR-02 | Ordered quote replay | P0 | 1 | One order per tick, reject unordered/invalid inputs |
 | FR-03 | Deterministic buy/sell stimuli | P0 | 1 | Repeatable IDs and sides |
 | FR-04 | Quantity/invalid order check | P0 | 1 | Invalid and oversize tests pass |
