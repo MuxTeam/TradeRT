@@ -1,23 +1,31 @@
-# GitHub workflow — common first, parallel second
+# GitHub Workflow — Phase 2 Parallel Development & Release Gates
 
-## Phase 0: one shared baseline
+## Current Repository Baseline
+- `main` is at `dc4e5a7` (Phase 0.2 foundation and Phase 1 host engine, configurable risk limits, NASDAQ data provenance, and Person 2 handoff merged via PRs #1–#4).
+- All work uses feature branches and Pull Requests into `main`. Direct pushes to `main` and force-pushes are prohibited.
 
-If starting from the ZIP, extract once; from its root run `git init -b main`, `git add .`, `git commit -m "chore: establish TradeRT baseline"`. If using the provided Git bundle instead, `git clone -b main TradeRT_baseline.bundle TradeRT` already restores the verified candidate commit and tag. Do not do both. For an existing repository, inspect `git status`, `git remote -v`, and `git log -5` before copying; never overwrite unrelated changes.
+## Phase 2 Branching Model
 
-Create an **empty** GitHub repository (no generated README, license or gitignore). Set its URL using `git remote add origin <repo-url>` for a ZIP initialization or `git remote set-url origin <repo-url>` for a bundle clone. Confirm remote URL, then `git push -u origin main` and `git push origin --tags` if using the bundle. Invite the second teammate. No repository URL or credentials are assumed.
+### Phase 2A — Competitive Foundation (Current, Planning Only)
+- Shared branch: `feat/competitive-foundation` branched from latest `main` (`dc4e5a7`).
+- Contains planning, requirements (`FR-15`–`FR-32`), architecture, interface contracts, ownership, and roadmap updates only — **no feature code** and **no individual Phase 2 contributor branches yet**.
+- Gate: `python scripts/verify_host.py` passes, PR opened to `main`, GitHub Actions CI (`host (ubuntu-latest)`, `host (windows-latest)`) passes, and user explicitly approves before Phase 2B begins.
 
-One person operates the shared integration branch `feat/common-foundation`; the other reviews or pairs rather than writing overlapping files. Run `python scripts/verify_host.py`. Confirm architecture, target access, data scale and API contract. Open PR to main. Merge only after review and host CI. Tag the agreed commit `v0.2.0-foundation` if not already tagged. No feature branches yet.
+### Phase 2B–2E — Parallel Implementation (After Explicit Approval)
+1. Both contributors run `git fetch origin && git checkout main && git pull --ff-only origin main`.
+2. Create non-overlapping Phase 2 feature branches:
+   - **Person 1**: `feat/p2-core-qnx` (`include/`, `src/`, `CMakeLists.txt`, `scripts/build_qnx.sh`, `tests/engine_test.cpp`, `tools/import_mt5.py`, `data/`, `docs/QNX_EVIDENCE.md`)
+   - **Person 2**: `feat/p2-bench-dashboard` (`tools/benchmark.py`, `tools/verify_run.py`, `tools/report.py`, `tests/test_tools.py`, `examples/`, `docs/CODELAB.md`, `docs/SUBMISSION.md`, dashboard assets)
+3. Keep branches synchronized using `git fetch origin && git merge origin/main` (never `git push --force`).
+4. Shared contract/CI files (`docs/API_CONTRACT.md`, `scripts/verify_host.py`, `.github/workflows/ci.yml`, etc.) require mutual agreement and a single coordinated PR.
+5. Open focused PRs to `main`, verify CI checks, complete peer review, merge (squash or merge commit per repo settings), and delete merged head branches.
 
-## Phase 1: split after explicit approval
+## Mandatory Testing & Release Gates
+- **Host CI Gate (Every PR)**: `python scripts/verify_host.py` must pass locally and on GitHub Actions (`host (ubuntu-latest)` and `host (windows-latest)`).
+- **Determinism & Correctness Gate**: All new C++ engine/stress/kill-switch/scheduling features require deterministic unit tests in `tests/engine_test.cpp`; all new Python verifier/benchmark/report logic requires deterministic tests in `tests/test_tools.py`.
+- **QNX Evidence Gate (Pre-Submission)**: Host CI is explicitly **not** QNX CI. Final release requires verified QNX 8.0 target execution (`uname -a`, `engine_test`, `direct.csv`, `native.csv`, SHA-256 checksums) recorded in `docs/QNX_EVIDENCE.md`.
+- **Security & Licensing Gate**: Never commit PATs, credentials, myQNX passwords/license keys, QNX SDK binaries, QNX OS images, build outputs (`build/`, `results/`), or restricted broker market feeds (`data/private/`).
 
-Both clone/pull latest main. Person 1 creates `feat/core-data-qnx`; Person 2 creates `feat/benchmark-dashboard`. Each commits independently and opens a PR to main. Use `git fetch origin` and `git merge origin/main` on feature branches; no force-push. Review each other's PR and merge after required checks. Do not push directly to main after setup. Delete merged branches. Shared contract changes require joint approval and one coordinated PR. See ROADMAP for ownership.
-
-## Repository settings (maintainer, GitHub UI)
-- Default branch main; prefer squash merge and auto-delete head branches.
-- If repository plan supports rulesets/protection: main requires PR, 1 approval and passing `host (ubuntu-latest)` and `host (windows-latest)` checks (select actual check names after first run). Block force pushes and deletion. If unavailable, manually enforce review and CI.
-- Add collaborators and assign issues; labels optional: `P0`, `P1`, `core-qnx`, `data-dashboard`, `blocked`.
-- No PAT, passwords, raw broker data, QNX SDK or local build files committed. Publish only licensed data/evidence. Host CI is not QNX CI.
-- Do not auto-submit to Devpost. Maintainer checks rules, final source, target evidence and video.
-
-## Common Codex prompt
-Read AGENTS.md, README.md, docs/ARCHITECTURE.md, docs/ROADMAP.md, docs/API_CONTRACT.md and docs/GITHUB_WORKFLOW.md. Work in Phase 0 only. Inspect local and remote Git state before changes. Use feat/common-foundation if a Git repository exists. Verify the entire pipeline and target-access prerequisites; fix only blocking defects. Preserve v1 contracts. Run python scripts/verify_host.py. Push a reviewed PR only if the remote is configured and authorized. Do not split tasks or begin Phase 1 until the user approves the foundation. Report commands, exact evidence and blockers. No force-push or fabricated results.
+## Repository Settings & Submission Guardrails
+- Default branch `main`; protect against force-push and deletion; require PR + passing `host (ubuntu-latest)` and `host (windows-latest)` checks.
+- Do not auto-submit to Devpost. Maintainer verifies official rules, non-commercial QNX license compliance, final source, target evidence, Codelab, and demo video before submission.
