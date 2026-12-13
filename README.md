@@ -37,7 +37,7 @@ tradert input.csv output.csv [direct|native] [repeat=1] [budget_us=1000] [source
 
 ## Team Workflow & Documentation
 - **Current Phase — Phase 2A (`feat/competitive-foundation`)**: Planning & documentation freeze only; individual Phase 2 branches (`feat/p2-core-qnx` for Person 1 ~60%, `feat/p2-bench-dashboard` for Person 2 ~40%) start only after explicit approval.
-- Key docs: [AGENTS.md](AGENTS.md) | [docs/FR_LIST.md](docs/FR_LIST.md) (32 FRs) | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | [docs/API_CONTRACT.md](docs/API_CONTRACT.md) | [docs/ROADMAP.md](docs/ROADMAP.md) | [docs/GITHUB_WORKFLOW.md](docs/GITHUB_WORKFLOW.md) | [docs/QNX_EVIDENCE.md](docs/QNX_EVIDENCE.md) | [docs/SUBMISSION.md](docs/SUBMISSION.md) | [data/README.md](data/README.md).
+- Key docs: [AGENTS.md](AGENTS.md) | [docs/QUICKSTART.md](docs/QUICKSTART.md) | [docs/CODELAB.md](docs/CODELAB.md) | [docs/FR_LIST.md](docs/FR_LIST.md) (48 FRs, frozen) | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | [docs/API_CONTRACT.md](docs/API_CONTRACT.md) | [docs/ROADMAP.md](docs/ROADMAP.md) | [docs/GITHUB_WORKFLOW.md](docs/GITHUB_WORKFLOW.md) | [docs/QNX_EVIDENCE.md](docs/QNX_EVIDENCE.md) | [data/README.md](data/README.md).
 
 ## License & Compliance
 MIT for original source. QNX SDP binaries, QNX OS images, credentials, and restricted broker market feeds (`data/private/`) are never distributed in Git and must comply with the accepted non-commercial QNX license and broker data terms.
