@@ -112,7 +112,13 @@ def render_dashboard(summary, redact_historical=False):
             ('Idle Native p99', f"{u['submit_latency_us']['p99']:.2f} µs"),
             ('Idle Native Throughput', f"{u['throughput_ops_per_sec']:,.0f} ops/s" if u.get('throughput_ops_per_sec') else 'n/a'),
         ]
-    if 'default_vs_elevated_sched' in comp:
+    if summary.get('advanced_qnx', {}).get('sched_4way'):
+        m4 = summary['advanced_qnx']['sched_4way']
+        exec_cards += [
+            ('4-Way Default p99 (5x)', f"{m4[0]['p99_us']['mean']:.1f} ± {m4[0]['p99_us']['sd']:.1f} µs"),
+            ('4-Way Both rr:15 p99 (5x)', f"{m4[-1]['p99_us']['mean']:.1f} ± {m4[-1]['p99_us']['sd']:.1f} µs"),
+        ]
+    elif 'default_vs_elevated_sched' in comp:
         sc = comp['default_vs_elevated_sched']
         exec_cards += [
             ('Stressed p99 (rr:10)', f"{sc['default_p99_us']:.2f} µs"),
@@ -130,8 +136,26 @@ def render_dashboard(summary, redact_historical=False):
     else:
         idle_stress_html = '<p class="muted">Idle vs stressed runs not present in this dataset.</p>'
 
-    # 4. Default vs Elevated QNX Scheduling
-    if 'default_vs_elevated_sched' in comp:
+    # 4. Default vs Elevated QNX Scheduling (prefer 4-way 5x interleaved matrix when present)
+    adv = summary.get('advanced_qnx', {})
+    if adv.get('sched_4way'):
+        m4 = adv['sched_4way']
+        bar_colors = ['#f97316', '#f59e0b', '#22d3ee', '#10b981']
+        m4_bars = [(row['label'], row['p99_us']['mean'], bar_colors[i % len(bar_colors)]) for i, row in enumerate(m4)]
+        m4_rows = ''.join(
+            f"<tr><td>{e(r['label'])}</td><td>{e(r['client_sched'])} / {e(r['server_sched'])}</td>"
+            f"<td>{r['p99_us']['mean']:.2f} ± {r['p99_us']['sd']:.2f}</td>"
+            f"<td>{r['misses']['mean']:.1f} ± {r['misses']['sd']:.1f}</td>"
+            f"<td>{r['throughput']['mean']:,.0f}</td></tr>"
+            for r in m4
+        )
+        sched_html = (
+            _svg_bars(m4_bars)
+            + '<table><thead><tr><th>4-Way Config (5× Interleaved)</th><th>Client / Server</th><th>p99 (µs) mean±sd</th><th>1000 µs Misses</th><th>Throughput/s</th></tr></thead><tbody>'
+            + m4_rows + '</tbody></table>'
+            + '<p class="muted">Elevating server-only leaves the client thread contending at priority 10; elevating client or both activates QNX Neutrino MsgSend priority inheritance.</p>'
+        )
+    elif 'default_vs_elevated_sched' in comp:
         sc = comp['default_vs_elevated_sched']
         sched_html = _svg_bars([
             (f"Default ({sc['default_sched']}) p99", sc['default_p99_us'], '#f97316'),
@@ -145,7 +169,7 @@ def render_dashboard(summary, redact_historical=False):
     else:
         sched_html = '<p class="muted">Scheduling priority comparison requires QNX default vs elevated runs.</p>'
 
-    # 5. Direct vs Native IPC
+    # 5. Direct vs Native IPC (plus FR-29 separate-process isolation when present)
     dvn_rows = []
     for d_k, n_k, lbl in (('syn_direct', 'syn_native', 'Synthetic 16k'), ('us100_direct', 'us100_native', 'NASDAQ 100k'), ('us100_crisis_direct', 'us100_crisis_native', 'Crisis 100k')):
         if d_k in by_name and n_k in by_name:
@@ -156,6 +180,16 @@ def render_dashboard(summary, redact_historical=False):
                 f"<td>{nr['submit_latency_us']['p50']-dr['submit_latency_us']['p50']:+.2f} µs</td>"
                 f"<td>{dr['filled']:,} == {nr['filled']:,}</td></tr>"
             )
+    if adv.get('process_isolation') and 'us100_direct' in by_name:
+        pi = adv['process_isolation']
+        dr = by_name['us100_direct']
+        dvn_rows.append(
+            f"<tr><td>FR-29 Separate Process (<code>tradert_riskd</code>, 100k)</td>"
+            f"<td>{dr['submit_latency_us']['p50']:.2f} / {dr['submit_latency_us']['p99']:.2f}</td>"
+            f"<td>{pi['p50_us']:.2f} / {pi['p99_us']:.2f}</td>"
+            f"<td>{pi['p50_us']-dr['submit_latency_us']['p50']:+.2f} µs (cross-process)</td>"
+            f"<td>{dr['filled']:,} == {pi['filled']:,} (fail-closed PASS)</td></tr>"
+        )
     dvn_html = (
         '<table><thead><tr><th>Workload</th><th>Direct p50 / p99 (µs)</th><th>Native IPC p50 / p99 (µs)</th><th>IPC p50 Overhead</th><th>Fills (Equiv)</th></tr></thead><tbody>'
         + ''.join(dvn_rows) + '</tbody></table>'
@@ -255,7 +289,20 @@ def render_dashboard(summary, redact_historical=False):
     else:
         risk_scen_html = '<p class="muted">Multiple risk profiles not present in this dataset.</p>'
 
-    # 13. Environment & Reproducibility Checksums
+    # 13. Environment, Kernel Trace (FR-28) & Reproducibility Checksums
+    trace_html = ''
+    if adv.get('kernel_traces'):
+        tr_rows = ''.join(
+            f"<tr><td>{e(t['label'])}</td><td>{t['total_events']:,} ({t['span_s']}s)</td>"
+            f"<td>p50={t['ready_to_run'].get('p50_us',0):.1f} / p99={t['ready_to_run'].get('p99_us',0):.1f} µs ({t['ready_to_run'].get('count',0)} pairs)</td>"
+            f"<td>p99={t['send_to_reply'].get('p99_us',0):.1f} µs ({t['send_to_reply'].get('count',0)} pairs)</td></tr>"
+            for t in adv['kernel_traces']
+        )
+        trace_html = (
+            '<h3>FR-28 QNX Kernel Trace Summaries (<code>tracelogger</code> / <code>traceprinter</code>)</h3>'
+            '<table><thead><tr><th>Trace Run</th><th>Decoded Events</th><th>THREADY → THRUNNING Dispatch</th><th>MSG_SENDV Kernel Interval</th></tr></thead><tbody>'
+            + tr_rows + '</tbody></table>'
+        )
     env_rows = ''.join(
         f"<tr><td>{e(r['csv_file'])}</td><td>{e(r['platform'])}</td><td>{e(r['source'])}</td><td><code>{e(r['csv_sha256'][:16])}…</code></td></tr>"
         for r in runs
@@ -263,6 +310,7 @@ def render_dashboard(summary, redact_historical=False):
     env_html = (
         f"<p class='muted'>Analyzer host: {e(summary.get('analyzer_host',''))} · Target platforms: <b>{e(platforms)}</b></p>"
         f"<p class='disclosure'>{e(summary.get('disclosure',''))}</p>"
+        f"{trace_html}"
         f"<table><thead><tr><th>Audit File</th><th>Platform</th><th>Quote Source</th><th>SHA-256 (prefix)</th></tr></thead><tbody>{env_rows}</tbody></table>"
     )
 

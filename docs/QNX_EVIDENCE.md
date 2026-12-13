@@ -91,7 +91,31 @@ Captured 1-second traces via `/system/bin/tracelogger` on instrumented kernel `p
   - `build/qnx/tradert_riskd`: `e2134ff34ef75c6fd601dcbdfadf014739207602f77eecbcacad0d06cacdb4ce`
   - `results/qnx_p2d/proc_100k.csv`: `be4010865d983fbbcb692ce58a49f37d3ab7305c704a3e99a7cedee80076e672`
 
-## 2E. Compliance & Licensing Audit
+## 2E. Phase 3 — QNX Priority Inversion Lab (FR-36), Watchdog (FR-34), Chaos & Timeout (FR-33/35), Universal Demo (FR-40)
+- **FR-36 Controlled Priority Inversion (5× Interleaved on QNX 8.0.0, Client `rr:18`, Server `rr:10`, Competing Stress `rr:14` @ 2×90%, 100k `US100.cash` ticks)**:
+
+| Channel Config (5 Interleaved Reps) | Server Prio During `MsgReceive` | p50 (µs) | p95 (µs) | p99 (µs) mean ± sd | Max (µs) mean ± sd | Misses (>1000 µs) mean ± sd | Throughput (ops/s) |
+|---|---|---|---|---|---|---|---|
+| Inheritance ENABLED (default) | `18..18` (inherited) | 10.97 ± 0.24 | 24.00 ± 0.94 | **54.80 ± 9.35** | **2,227 ± 977** | **3.8 ± 1.6** (`2..6`) | **66,042 ± 3,300** |
+| Inheritance DISABLED (`_NTO_CHF_FIXED_PRIORITY`) | `10..10` (fixed) | 10.57 ± 0.25 | 40.89 ± 6.55 | 151.69 ± 17.16 | 21,995 ± 5,442 | 670.4 ± 57.4 (`581..719`) | 17,789 ± 3,273 |
+
+  - Kernel traces decoded (`pi_inh_trace_summary.json`: `14,459` events, `2,555` `THREADY->THRUNNING` pairs, `364` `MSG_SENDV` pairs; `pi_fix_trace_summary.json`: `18,390` events, `3,110` `THREADY->THRUNNING` pairs, `427` `MSG_SENDV` pairs).
+- **FR-34 Independent QNX Native Watchdog (`tradert_watchdog`)**: Monitored `tradert_riskd` via `ChannelCreate`/`SIGEV_PULSE_INIT`/`timer_create(CLOCK_MONOTONIC)`/`MsgReceivePulse`/`TimerTimeout`+`MsgSend` (`100 ms` interval, `50 ms` timeout, `max_misses=2`). After `kill -9` at `~1000 ms`, transitioned `STARTING (0 ms) -> HEALTHY (102 ms, rtt=441 µs) -> DEGRADED (1102 ms) -> HALTED_SAFE (1201 ms)` (`wd_fault.json`).
+- **FR-33 & FR-35 Bounded `TimerTimeout` & Fail-Closed Protection**: On QNX native IPC (`--fault-type unresponsive --fault-at-tick 5 --fault-delay-ms 150 --ipc-timeout-ms 30`), `TimerTimeout` unblocked cleanly at `31 ms` (`ETIMEDOUT`), classified `UNKNOWN_OUTCOME`, preserved position (`20 -> 20`), refused retry, and halted fail-closed (`qnx_fault_timeout.json`).
+- **FR-40 Domain-Neutral IPC Demo (`ipc_ping_demo --native`)**: `5,000` native QNX pings completed with `p50=17.121 µs`, `p99=106.337 µs`, `0` misses.
+
+## 2F. Phase 3.1 Production Hardening & Person 2 Machine-Readable Output Contracts
+All Phase 3.1 hardening changes are implemented, host-integration verified (`scripts/reproduce.py --mode host`), and QNX cross-compiled (`q++ -V gcc_ntox86_64`); new QNX runtime execution is held pending explicit runtime license authorization:
+- **Watchdog Enforcement (`--latch-file`, `--watchdog-timeout-ms`)**: `tradert_watchdog` writes an atomic synced `HALTED_SAFE` latch and sends `KillSwitchOn`; `tradert_riskd` and `tradert` fail closed on latch presence or lost watchdog heartbeats, persisting across restarts until explicit authorized clear.
+- **Durable Write-Ahead Journal (`--journal`, `--reconcile-pos`)**: Persists `INTENT` (synced via `fsync`/`_commit`) before execution, followed by `COMMIT`/`REJECT`/`UNCERTAIN`; startup recovery restores verified position & committed IDs (durable duplicate prevention across restarts) and fails closed on unresolved `INTENT`, `UNCERTAIN`, or CRC corruption unless explicitly reconciled.
+- **Honest Unknown Execution Outcome (`--fault-out`)**: On `UNKNOWN_OUTCOME` (`TimerTimeout` / hang), emits `"position_after": null`, `"position_state": "UNKNOWN_SERVER_STATE"`, `"position_preserved": false`, `"halted_fail_closed": true`.
+- **Machine-Readable Outputs for Person 2 (gitignored `results/`)**:
+  - Priority inheritance: `results/qnx_p3/pi_inh_*.json`, `pi_fix_*.json`, `pi_inh_trace_summary.json`, `pi_fix_trace_summary.json`
+  - Watchdog & fail-closed timeout: `results/qnx_p3/wd_fault.json`, `results/evidence_package/fault_unresponsive.json`, `results/evidence_package/latch_blocked.json`
+  - Advisor & reproduction manifest: `results/p3_qnx_advisor.json`, `results/evidence_package/manifest.json`
+  - Cross-process IPC & kernel traces: `results/qnx_p2d/proc_100k.json`, `results/qnx_p2d/trace_def_summary.json`, `results/qnx_p2d/trace_both_summary.json`
+
+## 2G. Compliance & Licensing Audit
 - **Git History Quote Audit**: Commit `141c83d` (`4ed2991` on `main`) committed `examples/qnx_dashboard.html` containing `3,311` downsampled raw `US100.cash` bid/ask entries (`26xxxxx`) prior to redaction in `bd34ded` (`0` entries). Shared history was **not** rewritten unilaterally; remediation requires either (a) coordinated `git filter-repo` history rewrite + force-push + GitHub cache purge, or (b) written broker redistribution confirmation.
 - **QNX License Scope**: Local installation uses a non-commercial QNX Everywhere SDP 8.0 license (`%USERPROFILE%\.qnx\license\licenses`, `product-type 12`), which permits local development, evaluation, and non-commercial hackathon demonstration, and prohibits commercial deployment or redistribution of QNX SDK binaries or OS images (none are committed to Git).
 

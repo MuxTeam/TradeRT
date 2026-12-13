@@ -53,10 +53,25 @@
 
 | ID | Requirement | Priority | Owner | Dependencies | Acceptance | Status |
 |---|---|---|---|---|---|---|
-| FR-28 | QNX kernel tracing and latency investigation | P2 | 1 | FR-08 | `tracelogger` / `traceprinter` + `scripts/analyze_qnx_trace.py` JSON summaries of dispatch & IPC intervals | Implemented & Verified (`trace_def_summary.json`, `trace_both_summary.json`) |
+| FR-28 | QNX kernel tracing and latency investigation | P2 | 1 | FR-08 | `tracelogger` / `traceprinter` + `scripts/analyze_qnx_trace.py` JSON summaries of dispatch & IPC intervals | Implemented & Verified (`trace_def_summary.json`, `trace_both_summary.json`, `pi_inh/pi_fix`) |
 | FR-29 | Separate-process risk service isolation | P2 | 1 | FR-08 | `tradert_riskd` (`name_attach`) + fail-closed `native-proc` (`name_open`/`MsgSend`), preserving `direct`/`native` modes | Implemented & Verified (QNX 8.0.0: 100k equiv + fail-closed PASS) |
 
-**Total Functional Requirements**: **32** (14 Phase 1 preserved + 18 Phase 2 added).
+## Phase 3 Grand Prize Reliability & QNX Laboratory Requirements (FR-33 – FR-42)
+
+| ID | Requirement | Priority | Implementation | Unit Tested | Integration Tested | QNX Target Verified | Status |
+|---|---|---|---|---|---|---|---|
+| FR-33 | Chaos Engineering Lab | P0 | `src/main.cpp`, `src/transport.cpp`, `src/riskd.cpp` | Yes (`engine_test`) | Yes (`reproduce.py`) | Yes (Phase 3 QNX `qnx_fault_*.json`) | Verified (Host + QNX 8.0.0) |
+| FR-34 | QNX Native Watchdog & Enforced Halt | P0 | `src/watchdog.cpp`, `include/watchdog_latch.hpp`, `src/riskd.cpp` | Yes (`engine_test` latch + restart) | Yes (`reproduce.py` latch halt) | Partial (Phase 3 `wd_fault.json` verified; Phase 3.1 live QNX latch enforcement pending runtime auth) | Host Integration Verified; QNX Latch Pending Auth |
+| FR-35 | IPC Timeout & Fail-Closed Protection | P0 | `src/transport.cpp` (`TimerTimeout`), `src/main.cpp` | Yes (`engine_test`: pre/post-exec timeout) | Yes (`reproduce.py`: `position_after=null`) | Yes (Phase 3 QNX `ETIMEDOUT` in 31 ms) | Verified (Host + QNX 8.0.0) |
+| FR-36 | QNX Priority Inheritance Lab | P0 | `src/transport.cpp` (`_NTO_CHF_FIXED_PRIORITY`), `src/stress.cpp` | Yes (`engine_test` prio 18 vs 10) | Yes (5× interleaved matrix) | Yes (QNX 8.0.0: `3.8` vs `670.4` misses + traces) | Verified (QNX 8.0.0) |
+| FR-37 | Bounded & Durable Duplicate Prevention | P1 | `include/engine.hpp`, `src/engine.cpp` (`--dedup-window`) | Yes (`engine_test` session + restart) | Yes (`reproduce.py` journal restart) | Yes (Phase 3 QNX `engine_test`; durable restart host-verified) | Verified (Host + QNX Unit) |
+| FR-38 | Durable Write-Ahead State Recovery Journal | P1 | `include/journal.hpp`, `src/journal.cpp` (`fsync`/`_commit`), `src/main.cpp` | Yes (`engine_test`: INTENT/COMMIT/REJECT/crash/CRC/write-fail) | Yes (`reproduce.py` + CLI `--reconcile-pos`) | Cross-compiled; Phase 3.1 live QNX restart pending runtime auth | Host Integration Verified; QNX Runtime Pending Auth |
+| FR-39 | Rule-Based Configuration Advisor | P1 | `scripts/advise_config.py` | Yes (`reproduce.py`) | Yes (QNX summary + `--require-isolation` + `NO_SUITABLE`) | Host tool on QNX evidence | Verified |
+| FR-40 | Universal Workload Testing | P1 | `include/workload.hpp`, `examples/ipc_ping_demo.cpp` | Yes (build + exec) | Yes (`reproduce.py`) | Yes (QNX 8.0.0: `5,000` pings, `p99=106.34 µs`, `0` misses) | Verified (Host + QNX 8.0.0) |
+| FR-41 | One-Command Reproduction (`host` & `qnx`) | P0 | `scripts/reproduce.py` | Yes (`--mode host` & `--mode qnx` guard) | Yes (`Host reproduction PASS`) | `--mode qnx` automated; live target execution pending runtime auth | Host Verified; QNX Auto-Run Pending Auth |
+| FR-42 | Reproducible Evidence Package | P0 | `scripts/reproduce.py` (`manifest.json`) | Yes | Yes (`results/evidence_package/manifest.json`) | Host synthetic manifest verified; QNX manifest schema ready | Verified (Public-Safe Synthetic) |
+
+**Total Functional Requirements**: **42** (`FR-01`–`FR-32` implemented & QNX-verified; `FR-33`, `FR-35`, `FR-36`, `FR-39`, `FR-40`, `FR-42` fully verified; `FR-34` live latch enforcement, `FR-38` durable startup recovery, and `FR-41` `--mode qnx` live execution are host-integration verified & QNX cross-compiled, with new QNX runtime execution held pending explicit runtime license authorization).
 
 ## Non-Functional Requirements (NFR-01 – NFR-09)
 - **NFR-01**: Single-command host build/test (`python scripts/verify_host.py`); C++17 stdlib + QNX native APIs, Python stdlib, CMake, and standalone offline HTML only.
