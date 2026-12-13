@@ -1,10 +1,21 @@
+#include "stress.hpp"
 #include "transport.hpp"
+#include <chrono>
 #include <iostream>
 #include <stdexcept>
+#include <thread>
+
 using namespace tradert;
 
 void check(bool b, const char* msg) {
     if (!b) throw std::runtime_error(msg);
+}
+
+template <typename Fn>
+void check_throws(Fn&& fn, const char* msg) {
+    bool threw = false;
+    try { fn(); } catch (const std::exception&) { threw = true; }
+    check(threw, msg);
 }
 
 void suite(bool native) {
@@ -76,15 +87,14 @@ void suite(bool native) {
     check(r.reason == Reason::Invalid && r.fill_price == 0 && r.position == 15, "invalid max_quantity");
 
     // Rejection priority: Spread > Quantity > Notional > Position
-    Order prio{1, 1, 999999, 1000015, 50, 1}; // violates spread, qty, notional, position
+    Order prio{1, 1, 999999, 1000015, 50, 1};
     r = e->submit(prio);
     check(r.reason == Reason::Spread && r.fill_price == 0 && r.position == 15, "priority spread");
 
-    prio.ask = 1000000; // violates qty, notional, position
+    prio.ask = 1000000;
     r = e->submit(prio);
     check(r.reason == Reason::Quantity && r.fill_price == 0 && r.position == 15, "priority qty");
 
-    prio.qty = 5; // violates notional (5,000,000 > 2,000,000) and position (15+5=20 ok, make 6)
     prio.qty = 6;
     r = e->submit(prio);
     check(r.reason == Reason::Notional && r.fill_price == 0 && r.position == 15, "priority notional");
@@ -99,45 +109,57 @@ void suite(bool native) {
     r = e->submit(o);
     check(r.reason == Reason::Position && r.fill_price == 0 && r.position == -15, "pos limit -20");
 
-    // Exact boundary tests on a fresh transport: spread==10, qty==10, notional==2,000,000
+    // Exact boundary tests on a fresh transport
     auto b = make_transport(native);
-    r = b->submit(Order{1, 0, 199990, 200000, 10, 1}); // spread=10, qty=10, notional=2,000,000
+    r = b->submit(Order{1, 0, 199990, 200000, 10, 1});
     check(r.reason == Reason::Filled && r.fill_price == 200000 && r.position == 10, "exact boundary fill");
-    r = b->submit(Order{2, 1, 199990, 200001, 10, 1}); // spread=11
+    r = b->submit(Order{2, 1, 199990, 200001, 10, 1});
     check(r.reason == Reason::Spread && r.fill_price == 0 && r.position == 10, "boundary spread 11");
-    r = b->submit(Order{3, 2, 199991, 200001, 10, 1}); // spread=10, notional=2,000,010
+    r = b->submit(Order{3, 2, 199991, 200001, 10, 1});
     check(r.reason == Reason::Notional && r.fill_price == 0 && r.position == 10, "boundary notional +10");
-    r = b->submit(Order{4, 3, max_price - 5, max_price, 10, 1}); // max_price * 10 = 10^10, no int64 overflow
+    r = b->submit(Order{4, 3, max_price - 5, max_price, 10, 1});
     check(r.reason == Reason::Notional && r.fill_price == 0 && r.position == 10, "max_price no overflow");
 
-    // Instrument-specific custom limits (NASDAQ US100.cash, scale=100, exact 0.01 precision)
-    Limits nasdaq{10, 20, 200, 13200000};
-    auto nq = make_transport(native, nasdaq);
-    // Normal BUY fill: 26317.14 / 26318.59 (spread=145 <= 200, notional=13,159,295 <= 13,200,000)
+    // Instrument-specific custom limits (NASDAQ US100.cash, scale=100)
+    auto nq = make_transport(native, limits_for_profile("nasdaq"));
     r = nq->submit(Order{1, 0, 2631714, 2631859, 5, 1});
     check(r.reason == Reason::Filled && r.fill_price == 2631859 && r.position == 5, "nasdaq buy fill");
-    // Exact boundary spread==200 and notional==13,200,000
     r = nq->submit(Order{2, 10, 2639800, 2640000, 5, 1});
     check(r.reason == Reason::Filled && r.fill_price == 2640000 && r.position == 10, "nasdaq boundary fill");
-    // Wide spread reject (201 > 200) must not mutate position
     r = nq->submit(Order{3, 20, 2631700, 2631901, 5, 1});
     check(r.reason == Reason::Spread && r.fill_price == 0 && r.position == 10, "nasdaq spread reject");
-    // Notional reject (5 * 2,640,001 = 13,200,005 > 13,200,000) must not mutate position
     r = nq->submit(Order{4, 30, 2639856, 2640001, 5, 1});
     check(r.reason == Reason::Notional && r.fill_price == 0 && r.position == 10, "nasdaq notional reject");
-    // Quantity reject (50 > 10) must not mutate position
     r = nq->submit(Order{5, 40, 2631714, 2631859, 50, 1});
     check(r.reason == Reason::Quantity && r.fill_price == 0 && r.position == 10, "nasdaq qty reject");
-    // Normal SELL fill at bid
     r = nq->submit(Order{6, 50, 2631714, 2631859, 5, -1});
     check(r.reason == Reason::Filled && r.fill_price == 2631714 && r.position == 5, "nasdaq sell fill");
-    // Reach +20 and verify position reject
     for (int i = 0; i < 3; ++i) {
         r = nq->submit(Order{7 + i, 60 + i, 2631714, 2631859, 5, 1});
         check(r.reason == Reason::Filled && r.position == 10 + i * 5, "nasdaq climb to +20");
     }
     r = nq->submit(Order{10, 70, 2631714, 2631859, 5, 1});
     check(r.reason == Reason::Position && r.fill_price == 0 && r.position == 20, "nasdaq pos limit +20");
+
+    // FR-19 & FR-20: Emergency Kill Switch activation, priority, position integrity, and controlled recovery
+    auto ks = make_transport(native);
+    r = ks->submit(Order{1, 0, 10000, 10002, 5, 1});
+    check(r.reason == Reason::Filled && r.position == 5, "ks pre-fill");
+    ks->set_kill_switch(true);
+    // Valid buy & sell orders must reject with KILL_SWITCH without mutating position
+    r = ks->submit(Order{2, 1, 10000, 10002, 5, 1});
+    check(r.reason == Reason::KillSwitch && r.fill_price == 0 && r.position == 5, "ks blocks buy");
+    r = ks->submit(Order{3, 2, 10000, 10002, 5, -1});
+    check(r.reason == Reason::KillSwitch && r.fill_price == 0 && r.position == 5, "ks blocks sell");
+    // Priority: INVALID still precedes KILL_SWITCH; KILL_SWITCH precedes SPREAD/QUANTITY/NOTIONAL/POSITION
+    r = ks->submit(Order{4, 3, 10005, 10002, 5, 1}); // crossed -> INVALID
+    check(r.reason == Reason::Invalid && r.fill_price == 0 && r.position == 5, "invalid beats ks");
+    r = ks->submit(Order{5, 4, 10000, 10050, 50, 1}); // valid fields, wide spread + oversize qty -> KILL_SWITCH
+    check(r.reason == Reason::KillSwitch && r.fill_price == 0 && r.position == 5, "ks beats spread/qty");
+    // Explicit recovery restores normal fills
+    ks->set_kill_switch(false);
+    r = ks->submit(Order{6, 5, 10000, 10002, 5, -1});
+    check(r.reason == Reason::Filled && r.fill_price == 10000 && r.position == 0, "ks recovery fill");
 
     // Max-bound overflow safety: max_quantity * max_price = 10^15 fits in int64_t
     Limits huge{max_quantity, max_quantity, max_price, max_price * max_quantity};
@@ -146,10 +168,60 @@ void suite(bool native) {
     check(r.reason == Reason::Filled && r.fill_price == max_price && r.position == max_quantity, "max bound fill");
 }
 
+void test_profiles_stress_and_sched() {
+    // FR-21: Named profiles
+    auto d = limits_for_profile("default");
+    check(d.max_spread == 10 && d.max_notional == 2000000, "default profile");
+    auto n = limits_for_profile("nasdaq");
+    check(n.max_spread == 200 && n.max_notional == 13200000, "nasdaq profile");
+    auto nt = limits_for_profile("nasdaq-tight");
+    check(nt.max_order == 5 && nt.max_position == 10, "nasdaq-tight profile");
+    auto ns = limits_for_profile("nasdaq-stress");
+    check(ns.max_spread == 250 && ns.max_notional == 26500000, "nasdaq-stress profile");
+    check_throws([] { (void)limits_for_profile("bogus"); }, "unknown profile throws");
+
+    // FR-15: Bounded CPU stress generator lifecycle & validation
+    {
+        CpuStress off(StressConfig{0, 50, 100});
+        check(!off.active() && off.iterations() == 0, "stress 0 workers");
+    }
+    {
+        CpuStress s(StressConfig{2, 50, 120});
+        check(s.active(), "stress active");
+        std::this_thread::sleep_for(std::chrono::milliseconds(40));
+        s.stop();
+        check(!s.active() && s.iterations() > 0 && s.elapsed_ms() >= 20, "stress clean stop");
+    }
+    check_throws([] { CpuStress s(StressConfig{-1, 50, 100}); }, "stress negative workers");
+    check_throws([] { CpuStress s(StressConfig{17, 50, 100}); }, "stress >16 workers");
+    check_throws([] { CpuStress s(StressConfig{1, 0, 100}); }, "stress intensity 0");
+    check_throws([] { CpuStress s(StressConfig{1, 101, 100}); }, "stress intensity 101");
+    check_throws([] { CpuStress s(StressConfig{1, 50, 0}); }, "stress duration 0");
+    check_throws([] { CpuStress s(StressConfig{1, 50, 60001}); }, "stress duration >60000");
+
+    // FR-16: Scheduling validation & QNX native scheduling verification
+    check_throws([] { (void)make_transport(false, Limits{}, SchedConfig{SchedPolicy::Fifo, 15}); }, "direct rejects sched");
+    check_throws([] { (void)parse_sched_policy("bogus"); }, "bad sched policy");
+    if (native_available()) {
+        check_throws([] { (void)make_transport(true, Limits{}, SchedConfig{SchedPolicy::Fifo, 0}); }, "sched prio 0");
+        check_throws([] { (void)make_transport(true, Limits{}, SchedConfig{SchedPolicy::Fifo, 32}); }, "sched prio >31");
+        check_throws([] { (void)make_transport(true, Limits{}, SchedConfig{SchedPolicy::Fifo, -1}); }, "sched fifo missing prio");
+        auto def_t = make_transport(true);
+        auto def_rep = def_t->sched_report();
+        check(def_rep.effective_priority > 0, "qnx default effective prio");
+        auto elev_t = make_transport(true, Limits{}, SchedConfig{SchedPolicy::Rr, 15});
+        auto elev_rep = elev_t->sched_report();
+        check(elev_rep.applied && elev_rep.effective_policy == "rr" && elev_rep.effective_priority == 15, "qnx rr prio 15 applied");
+        auto r = elev_t->submit(Order{1, 0, 10000, 10002, 5, 1});
+        check(r.reason == Reason::Filled && r.position == 5, "qnx elevated submit");
+    }
+}
+
 int main() {
     try {
         suite(false);
         if (native_available()) suite(true);
+        test_profiles_stress_and_sched();
         std::cout << "Risk tests PASS\n";
         return 0;
     } catch (const std::exception& e) {
