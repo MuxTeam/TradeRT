@@ -1,0 +1,2 @@
+# Data provenance
+`sample_ticks.csv` is a hand-authored synthetic fixture with 16 quotes, including a deliberately wide spread. It is not a market dataset. Actual historical MT5 data was not attached. Place permitted exports in ignored `data/private/`, normalize with tools/import_mt5.py and document symbol, broker/source, export date/time zone, scale, date range, redistribution rights and checksum in target evidence. Do not expose account IDs or private data. Generated orders are synthetic even with real quotes.

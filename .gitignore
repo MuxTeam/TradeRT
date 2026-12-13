@@ -1,0 +1,15 @@
+build/
+results/
+__pycache__/
+*.pyc
+data/private/
+.env
+/.vs/
+/.idea/
+/.vscode/
+/CMakeUserPresets.json
+*.user
+*.exe
+*.obj
+*.pdb
+*.zip
