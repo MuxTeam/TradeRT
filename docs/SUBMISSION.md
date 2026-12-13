@@ -21,7 +21,8 @@ TradeRT replays synthetic and historical market quotes (`100,000` genuine `US100
 
 **Key verified capabilities on QNX 8.0.0 x86_64 (QEMU 11.1.0 TCG, 2 vCPU)**:
 - **100% deterministic risk equivalence** across `direct` and `native` IPC (`44,415` fills, `27,277` notional rejects, `11,312` quantity rejects, `9,512` spread rejects, `7,484` position rejects on 100,000 `US100.cash` ticks; `200,000`-event multi-repeat position reset verified).
-- **Controlled CPU stress & QNX real-time scheduling**: Under identical 2-worker 80% CPU contention, elevating the QNX native IPC server thread from default `SCHED_RR` priority `10` to priority `15` reduced submit `p99` latency from `1,225.16 µs` to `277.52 µs`, max latency from `24,355.99 µs` to `8,139.85 µs`, and `1000 µs` budget misses from `1,097` to `722`.
+- **Controlled CPU stress & QNX priority inheritance (4-way 5× interleaved matrix)**: Under identical 2-worker 80% CPU contention, elevating only the server thread (`rr:15`) gave no consistent improvement (`888.6` vs `875.8` misses) because the client thread remained at priority `10`. Elevating the client thread or both (`--sched-scope client|both`, `rr:15`) triggered QNX Neutrino `MsgSend` priority inheritance, reducing `p99` from `693.46 ± 440.13 µs` to `70.67 ± 16.54 µs` and `1000 µs` misses from `875.8` to `6.0–7.2` (with `2.7×` higher throughput).
+- **Separate-process isolation (`tradert_riskd` + `native-proc`) & QNX kernel tracing (`tracelogger`)**: Verified cross-process `name_attach`/`name_open`/`MsgSend` equivalence (`100,000/100,000` identical events, fail-closed on service loss) and decoded QNX kernel traces (`scripts/analyze_qnx_trace.py`).
 - **Market burst, crisis & emergency kill switch**: Scripted crisis replay activates `KILL_SWITCH` at tick `30,000` (blocking `30,000` orders with zero position mutation) and performs controlled recovery at tick `60,000`.
 - **Independent verification & offline terminal dashboard**: `tools/verify_run.py` audits every CSV row and metadata JSON sidecar; `tools/benchmark.py` computes multi-budget SLA compliance (`50`–`1000 µs`) and automatic PASS/FAIL verdicts; `tools/report.py` renders a standalone 13-section offline financial-terminal HTML dashboard with zero external dependencies.
 
@@ -33,7 +34,7 @@ TradeRT replays synthetic and historical market quotes (`100,000` genuine `US100
 1. **0:00–0:20 — Problem & Architecture**: Why tail latency and deterministic pre-trade risk control matter for financial infrastructure; TradeRT architecture diagram.
 2. **0:20–0:45 — QNX 8.0.0 Target & Historical NASDAQ Input**: Show `uname -a` (`QNX noname 8.0.0 ... x86_64`), `./engine_test` (`Risk tests PASS`), and 100,000 `US100.cash` ticks entering `tradert` with `--risk-profile nasdaq`.
 3. **0:45–1:05 — Native QNX IPC vs Direct Control**: Run `direct` and `native` modes; highlight identical `44,415` fills / `55,585` rejects and explicit IPC latency cost.
-4. **1:05–1:30 — Controlled CPU Stress & QNX Priority Scheduling**: Run 2×80% CPU stress under default `rr:10` vs elevated `rr:15`; highlight verified `p99` drop (`1,225.16 µs` → `277.52 µs`) and miss reduction (`1,097` → `722`).
+4. **1:05–1:30 — Controlled CPU Stress & QNX Priority Inheritance**: Compare 4-way 5× interleaved results under 2×80% CPU stress (default & server-only ~`880` misses vs client/both `rr:15` `6–7` misses, `p99` `693 µs` → `71 µs`).
 5. **1:30–1:55 — Market Burst & Crisis Emergency Kill Switch**: Run `--replay-mode crisis --kill-at-tick 30000 --recover-at-tick 60000`; show `30,000` `KILL_SWITCH` rejects with frozen position and clean recovery.
 6. **1:55–2:30 — Offline 13-Section Financial-Terminal Dashboard**: Open `examples/qnx_dashboard.html` offline; walk through interactive timeline, idle vs stressed chart, priority comparison, multi-budget SLA matrix, PASS/FAIL verdicts, and risk scenarios.
 7. **2:30–2:45 — Reproducibility, Codelab & Honest Limitations**: Show `docs/CODELAB.md`, SHA-256 checksums, MIT repo, and explicit QEMU TCG disclosure.
@@ -45,7 +46,7 @@ TradeRT replays synthetic and historical market quotes (`100,000` genuine `US100
 2. **Problem**: Tail latency spikes under contention + pre-trade risk failures in financial order paths
 3. **Architecture**: C++17 integer risk engine + QNX `MsgSend`/`MsgReceive`/`MsgReply` + bounded CPU stress + Python verification/dashboard
 4. **Real Market Data**: 100,000 genuine `US100.cash` ticks (`scale=100`, zero rounding) & configurable risk profiles
-5. **QNX 8.0.0 Stress & Scheduling Results**: `rr:10` (`p99 1,225 µs`, `1,097` misses) vs `rr:15` (`p99 278 µs`, `722` misses) under 2×80% load
+5. **QNX 8.0.0 4-Way Priority Matrix & Kernel Trace**: Default/server-only (`p99 ~693 µs`, `876` misses) vs client/both `rr:15` (`p99 71 µs`, `6–7` misses) via QNX priority inheritance + `tracelogger` summary + `tradert_riskd` fail-closed isolation
 6. **Crisis & Kill Switch**: Deterministic `KILL_SWITCH` activation, zero position mutation, controlled recovery, 100% direct/native equivalence
 7. **Offline Terminal Dashboard & Codelab**: 13-section standalone HTML terminal (`examples/qnx_dashboard.html`) + `docs/CODELAB.md`
 8. **Verification, Honest Limitations & Reproducibility**: QEMU TCG disclosure, SHA-256 evidence, CI & MIT repo

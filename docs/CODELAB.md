@@ -96,9 +96,12 @@ Run the synthetic baseline (`16,000` events) and 100,000-tick `US100.cash` (`--r
 
 ### Reference Verified QNX 8.0.0 Measurements (QEMU 11.1.0 TCG, 2 vCPU)
 - **Idle 100k NASDAQ**: `direct` `p99 = 0.50 µs` (`0` misses) vs `native` `p99 = 161.17 µs` (`30` misses > `1000 µs`); identical risk decisions (`44,415` fills, `55,585` rejects).
-- **Stressed 100k NASDAQ (2×80% CPU stress)**:
-  - Default scheduling (`rr:10`): `p99 = 1,225.16 µs`, `max = 24,355.99 µs`, `1,097` misses, `17,142 ops/s`.
-  - Elevated scheduling (`rr:15`): `p99 = 277.52 µs`, `max = 8,139.85 µs`, `722` misses, `26,368 ops/s`.
+- **4-Way 5× Interleaved Stressed 100k NASDAQ (2×80% CPU stress)**:
+  - Default (`cli rr:10, srv rr:10`): `p99 = 693.46 ± 440.13 µs`, `875.8 ± 186.4` misses, `22,908 ops/s`.
+  - Server-only (`--sched-scope server`, `cli rr:10, srv rr:15`): `p99 = 590.89 ± 477.41 µs`, `888.6 ± 171.1` misses (client thread still contends at priority 10).
+  - Client-only (`--sched-scope client`, `cli rr:15, srv rr:10`): `p99 = 71.34 ± 18.15 µs`, `6.0 ± 5.8` misses, `62,187 ops/s` (QNX `MsgSend` priority inheritance).
+  - Both (`--sched-scope both`, `cli rr:15, srv rr:15`): `p99 = 70.67 ± 16.54 µs`, `7.2 ± 8.6` misses, `62,309 ops/s`.
+- **Separate-Process Risk Service (`tradert_riskd` + `native-proc`, FR-29)**: `100,000/100,000` identical decisions, `p50 = 71.10 µs`, `p99 = 280.61 µs`, `31` misses, fail-closed when service stops.
 - **Crisis + Kill Switch**: `30,000` consecutive `KILL_SWITCH` rejects with zero position mutation, followed by clean recovery at tick `60,000` (`23,867` total fills; 100% identical between `direct` and `native`).
 
 ---

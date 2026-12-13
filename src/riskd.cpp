@@ -1,0 +1,125 @@
+#ifdef __QNXNTO__
+#include "transport.hpp"
+#include <atomic>
+#include <cerrno>
+#include <csignal>
+#include <cstring>
+#include <iostream>
+#include <pthread.h>
+#include <sched.h>
+#include <stdexcept>
+#include <string>
+#include <sys/dispatch.h>
+#include <sys/neutrino.h>
+
+using namespace tradert;
+
+namespace {
+std::atomic<bool> g_stop{false};
+void on_signal(int) { g_stop.store(true, std::memory_order_relaxed); }
+
+std::int64_t parse_int(const std::string& s) {
+    size_t n = 0;
+    auto x = std::stoll(s, &n);
+    if (n != s.size()) throw std::runtime_error("Invalid integer: " + s);
+    return x;
+}
+}
+
+int main(int argc, char** argv) {
+    try {
+        std::string service_name = "tradert_riskd";
+        Limits limits{};
+        SchedPolicy sched_pol = SchedPolicy::Default;
+        int sched_prio = -1;
+
+        for (int i = 1; i < argc; ++i) {
+            std::string arg = argv[i];
+            std::string key = arg, val;
+            auto eq = arg.find('=');
+            if (eq != std::string::npos) {
+                key = arg.substr(0, eq);
+                val = arg.substr(eq + 1);
+            } else if (i + 1 < argc) {
+                val = argv[++i];
+            } else {
+                throw std::runtime_error("Missing value for " + key);
+            }
+            if (key == "--service-name") service_name = val;
+            else if (key == "--risk-profile") limits = limits_for_profile(val);
+            else if (key == "--max-order") limits.max_order = parse_int(val);
+            else if (key == "--max-position") limits.max_position = parse_int(val);
+            else if (key == "--max-spread") limits.max_spread = parse_int(val);
+            else if (key == "--max-notional") limits.max_notional = parse_int(val);
+            else if (key == "--sched-policy") sched_pol = parse_sched_policy(val);
+            else if (key == "--sched-priority") sched_prio = static_cast<int>(parse_int(val));
+            else throw std::runtime_error("Unknown option: " + key);
+        }
+
+        if (sched_pol != SchedPolicy::Default || sched_prio != -1) {
+            if (sched_prio < 1 || sched_prio > max_safe_sched_priority)
+                throw std::runtime_error("Invalid sched priority (1..31)");
+            int target_pol = (sched_pol == SchedPolicy::Fifo) ? SCHED_FIFO : SCHED_RR;
+            struct sched_param sp{};
+            sp.sched_priority = sched_prio;
+            int rc = pthread_setschedparam(pthread_self(), target_pol, &sp);
+            if (rc != 0) throw std::runtime_error(std::string("pthread_setschedparam failed: ") + std::strerror(rc));
+        }
+
+        std::signal(SIGINT, on_signal);
+        std::signal(SIGTERM, on_signal);
+
+        name_attach_t* attach = name_attach(nullptr, service_name.c_str(), 0);
+        if (!attach) {
+            throw std::runtime_error(std::string("name_attach failed for '") + service_name + "': " + std::strerror(errno));
+        }
+
+        Engine engine(limits);
+        std::cout << "tradert_riskd READY service=" << service_name
+                  << " limits=" << limits.max_order << "/" << limits.max_position
+                  << "/" << limits.max_spread << "/" << limits.max_notional << std::endl;
+
+        while (!g_stop.load(std::memory_order_relaxed)) {
+            IpcRequest req{};
+            int rcvid = MsgReceive(attach->chid, &req, sizeof(req), nullptr);
+            if (rcvid < 0) {
+                if (errno == EINTR) continue;
+                break;
+            }
+            if (rcvid == 0) continue; // ignore kernel/disconnect pulses
+            if (req.cmd == IpcCmd::Shutdown) {
+                Result stop{Reason::Invalid, 0, engine.position()};
+                MsgReply(rcvid, 0, &stop, sizeof(stop));
+                break;
+            }
+            if (req.cmd == IpcCmd::KillSwitchOn) {
+                engine.activate_kill_switch();
+                Result ack{Reason::KillSwitch, 0, engine.position()};
+                MsgReply(rcvid, 0, &ack, sizeof(ack));
+                continue;
+            }
+            if (req.cmd == IpcCmd::KillSwitchOff) {
+                engine.recover_kill_switch();
+                Result ack{Reason::Filled, 0, engine.position()};
+                MsgReply(rcvid, 0, &ack, sizeof(ack));
+                continue;
+            }
+            auto result = engine.process(req.order);
+            MsgReply(rcvid, 0, &result, sizeof(result));
+        }
+
+        name_detach(attach, 0);
+        std::cout << "tradert_riskd STOPPED final_position=" << engine.position() << std::endl;
+        return 0;
+    } catch (const std::exception& e) {
+        std::cerr << e.what() << '\n';
+        return 1;
+    }
+}
+#else
+#include <iostream>
+int main() {
+    std::cerr << "tradert_riskd is only supported on QNX\n";
+    return 1;
+}
+#endif
