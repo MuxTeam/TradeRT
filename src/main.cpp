@@ -111,7 +111,9 @@ int main(int argc, char** argv) {
         bool set_sw = false, set_si = false, set_sd = false;
 
         SchedConfig sched_cfg{};
-        bool set_spol = false, set_sprio = false;
+        bool set_spol = false, set_sprio = false, set_sscope = false;
+        std::string service_name = "tradert_riskd";
+        bool set_svc = false;
 
         std::string replay_mode = "fast";
         double replay_speed = 1.0;
@@ -155,6 +157,8 @@ int main(int argc, char** argv) {
                 else if (key == "--stress-duration-ms") { dup(set_sd); stress_cfg.duration_ms = parse_int(val); }
                 else if (key == "--sched-policy") { dup(set_spol); sched_cfg.policy = parse_sched_policy(val); }
                 else if (key == "--sched-priority") { dup(set_sprio); sched_cfg.priority = static_cast<int>(parse_int(val)); }
+                else if (key == "--sched-scope") { dup(set_sscope); sched_cfg.scope = parse_sched_scope(val); }
+                else if (key == "--service-name") { dup(set_svc); service_name = val; }
                 else if (key == "--replay-mode") { dup(set_rmode); replay_mode = val; }
                 else if (key == "--replay-speed") { dup(set_rspeed); replay_speed = parse_double(val); }
                 else if (key == "--burst-rate") { dup(set_brate); burst_rate = parse_int(val); }
@@ -206,7 +210,8 @@ int main(int argc, char** argv) {
             throw std::runtime_error("--recover-at-tick must be greater than --kill-at-tick");
 
         std::string mode = pos.size() > 2 ? pos[2] : (native_available() ? "native" : "direct");
-        if (mode != "native" && mode != "direct") throw std::runtime_error("Invalid mode");
+        if (mode != "native" && mode != "direct" && mode != "native-proc") throw std::runtime_error("Invalid mode");
+        const std::string csv_mode = (mode == "native-proc") ? "native" : mode;
         auto repeat = pos.size() > 3 ? parse_int(pos[3]) : 1;
         auto budget = pos.size() > 4 ? parse_int(pos[4]) : 1000;
         std::string source = pos.size() > 5 ? pos[5] : "synthetic";
@@ -246,7 +251,9 @@ int main(int argc, char** argv) {
         const auto wall_start = std::chrono::steady_clock::now();
 
         for (std::int64_t run = 1; run <= repeat; ++run) {
-            auto transport = make_transport(mode == "native", limits, sched_cfg);
+            auto transport = (mode == "native-proc")
+                ? make_proc_transport(service_name, sched_cfg)
+                : make_transport(mode == "native", limits, sched_cfg);
             last_sched = transport->sched_report();
             const auto run_start = std::chrono::steady_clock::now();
             const std::int64_t first_ts = ticks[0].ts_ms;
@@ -327,7 +334,7 @@ int main(int argc, char** argv) {
                 case Reason::Position: ++c_pos; break;
                 case Reason::KillSwitch: ++c_ks; break;
             }
-            out << platform_name() << ',' << mode << ',' << source << ',' << e.run << ',' << o.id << ',' << o.ts_ms
+            out << platform_name() << ',' << csv_mode << ',' << source << ',' << e.run << ',' << o.id << ',' << o.ts_ms
                 << ',' << (o.side == 1 ? "BUY" : "SELL") << ',' << o.qty << ',' << o.bid << ',' << o.ask << ','
                 << reason_name(r.reason) << ',' << r.fill_price << ',' << r.position << ',' << e.ns << ','
                 << budget << ',' << miss << '\n';
@@ -343,7 +350,8 @@ int main(int argc, char** argv) {
             mf << std::fixed << std::setprecision(3);
             mf << "{\n"
                << "  \"platform\": \"" << json_escape(platform_name()) << "\",\n"
-               << "  \"mode\": \"" << json_escape(mode) << "\",\n"
+               << "  \"mode\": \"" << json_escape(csv_mode) << "\",\n"
+               << "  \"transport_mode\": \"" << json_escape(mode) << "\",\n"
                << "  \"source\": \"" << json_escape(source) << "\",\n"
                << "  \"repeat\": " << repeat << ",\n"
                << "  \"budget_us\": " << budget << ",\n"
@@ -359,9 +367,13 @@ int main(int argc, char** argv) {
                << "  \"scheduling\": {\n"
                << "    \"requested_policy\": \"" << json_escape(last_sched.requested_policy) << "\",\n"
                << "    \"requested_priority\": " << last_sched.requested_priority << ",\n"
+               << "    \"scope\": \"" << json_escape(last_sched.scope) << "\",\n"
                << "    \"effective_policy\": \"" << json_escape(last_sched.effective_policy) << "\",\n"
                << "    \"effective_priority\": " << last_sched.effective_priority << ",\n"
                << "    \"applied\": " << (last_sched.applied ? "true" : "false") << ",\n"
+               << "    \"client_effective_policy\": \"" << json_escape(last_sched.client_effective_policy) << "\",\n"
+               << "    \"client_effective_priority\": " << last_sched.client_effective_priority << ",\n"
+               << "    \"client_applied\": " << (last_sched.client_applied ? "true" : "false") << ",\n"
                << "    \"note\": \"" << json_escape(last_sched.note) << "\"\n"
                << "  },\n"
                << "  \"stress\": {\n"
