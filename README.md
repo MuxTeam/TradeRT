@@ -1,50 +1,38 @@
-# TradeRT — Real-Time Order Path Benchmark for QNX 8.0
+# TradeRT — Real-Time Order Path Benchmark & Financial Infrastructure Lab for QNX 8.0
 
-**MVP foundation v0.2.0 | Simulation only | Developer Tooling & Host Tools (proposed)**
+**Phase 1 Host Baseline Merged (`dc4e5a7`) | Phase 2 Competitive Laboratory Planned | QNX 8.0 Target Pending | Simulation Only**
 
-TradeRT lets developers replay historical quotes, exercise deterministic order-risk rules and benchmark a QNX-native synchronous message-passing order path. A portable direct path provides a control, not a claim of superiority. No live brokerage, strategy profitability, exchange matching, or hard real-time guarantee.
+TradeRT replays synthetic and historical market quotes through a deterministic C++17 pre-trade risk engine to benchmark a QNX-native synchronous message-passing order path (`ChannelCreate`/`ConnectAttach`/`MsgSend`/`MsgReceive`/`MsgReply`) against a portable direct control path. Phase 2 extends TradeRT into a reproducible financial infrastructure testing laboratory covering controlled CPU stress, QNX real-time scheduling, paced/burst/crisis replay, emergency kill-switch controls, multi-budget SLA analysis, and an offline financial-terminal dashboard.
 
-## Quick start — portable host (C++17, CMake, Python 3)
+No live brokerage, strategy profitability, AI, databases, cloud backend, exchange matching book, or hard-real-time guarantee from QEMU.
 
-Run `python scripts/verify_host.py` (or `python3` on Linux) for a complete build, unit tests, replay, independent risk audit, deterministic comparison and report. The report is written to `build/host/verification/report.html`. On Windows install CMake and Visual Studio C++ Build Tools or use WSL.
+## Implementation Status
+- **Implemented & Host-Tested (Phase 1, `dc4e5a7`)**: C++17 integer risk engine (`FR-01`–`FR-07`, `FR-09`–`FR-12`, `FR-14`), QNX native IPC code with safe shutdown & layout `static_assert`s, configurable `--max-*` risk limits, standalone Windows MinGW build, 100,000 genuine `US100.cash` (`scale=100`, `FTMO-Demo`) ticks validated locally in gitignored `data/private/`, and passing Linux/Windows CI.
+- **Pending / Blocked (P0)**: QNX SDP 8.0 cross-build and x86_64 QEMU target execution (`FR-08`, `FR-13`) awaiting manual myQNX authentication & non-commercial license activation (QEMU `11.1.0` installed on Windows VDS; software emulation `-accel tcg` ready).
+- **Planned (Phase 2, `FR-15`–`FR-32`)**: Bounded CPU stress generator, QNX priority scheduling (`SCHED_FIFO`/`SCHED_RR`), timestamp-paced & burst/crisis replay, emergency kill switch & controlled recovery, risk scenario lab, 8-experiment benchmark matrix (`tools/benchmark.py`), 13-section offline financial-terminal dashboard, automatic PASS/FAIL verdicts, English QNX Codelab (`docs/CODELAB.md`), and optional P2 kernel tracing / separate-process risk service.
 
-Manual equivalent (Linux/macOS):
+## Quick Start — Portable Host (C++17, CMake, Python 3)
+Run `python scripts/verify_host.py` (or `python3` on Linux) for a complete build, C++ `ctest`, Python `unittest`, replay, independent risk audit, deterministic comparison, native-on-host refusal check, and offline HTML report (`build/host/verification/report.html`).
+
+### Current CLI (v1 Frozen Positional Args + Optional Risk Overrides)
 ```sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build --parallel
-ctest --test-dir build --output-on-failure
-python3 -m unittest discover -s tests -p 'test_*.py'
-mkdir -p results
-./build/tradert data/sample_ticks.csv results/events.csv direct 100 1000 synthetic
-python3 tools/report.py results/events.csv results/report.html
+tradert input.csv output.csv [direct|native] [repeat=1] [budget_us=1000] [source=synthetic|historical] \
+    [--max-order N] [--max-position N] [--max-spread N] [--max-notional N]
 ```
-Open `results/report.html` locally. Windows: use Visual Studio C++/CMake or WSL for host tests; multi-config generators place executables in `build/Release/`. QNX target is separate from WSL. The included sample is synthetic; the example report is an actual Linux host measurement, not QNX evidence.
+- Omitting `--max-*` uses frozen synthetic defaults (`10 / 20 / 10 / 2,000,000`).
+- Validated NASDAQ (`US100.cash`, `scale=100`) profile: `--max-spread 200 --max-notional 13200000` (preserves exact `0.01` price precision without rounding).
+- Replay is as-fast-as-possible by default; latency is synchronous `steady_clock` around `Transport::submit` excluding disk I/O. Native mode refuses non-QNX hosts.
+- See [docs/API_CONTRACT.md](docs/API_CONTRACT.md) for proposed Phase 2 backward-compatible CLI extensions (`--stress-*`, `--sched-*`, `--replay-mode`, `--kill-at-tick`, `--recover-at-tick`, `--risk-profile`, `--meta-out`) and the 8-experiment benchmark matrix.
 
-## QNX 8.0 target — mandatory before submission
-1. Obtain SDP 8.0 and a supported QEMU image from [QNX Everywhere](https://qnx.software/en/developers/get-started/qnx-everywhere). Follow the official [quickstart](https://qnx.com/developers/docs/8.0/com.qnx.doc.qnxtoolkit.user_guide/topic/quickstart_guide.html). Use a supported host/VM, not an assumed nested VM.
-2. Source your installed `qnxsdp-env.sh` and run `q++ -V` to verify compiler variants. `bash scripts/build_qnx.sh gcc_ntox86_64` (or `gcc_ntoaarch64le` for AArch64; match actual target).
-3. Using QNX Toolkit file transfer or configured SSH/SCP, copy both binaries and `data/sample_ticks.csv` to a writable target directory. On the **QNX target**:
-```sh
-uname -a
-./engine_test
-./tradert sample_ticks.csv native.csv native 1000 1000 synthetic
-./tradert sample_ticks.csv direct.csv direct 1000 1000 synthetic
-```
-4. Copy CSVs to host and generate separate reports with `python3 tools/report.py native.csv native.html` and the equivalent for direct. Record target architecture, SDP version, actual clock, VM/CPU configuration, build commands, budget, repetitions and test output in `docs/QNX_EVIDENCE.md`. Do not present a cross-build alone as runtime evidence.
-5. For historical replay, convert a permitted MT5 **tick** export (not candle OHLC):
-```sh
-python3 tools/import_mt5.py data/private/mt5_ticks.csv data/private/ticks.csv --scale 100 --limit 100000
-```
-Scale must match price precision and risk thresholds (see contract). Transfer normalized file to target, use `historical` source argument, and document provenance. Do not publish broker data without permission. No real historical data was supplied with this starter.
+## QNX 8.0 Target — Mandatory Before Submission
+1. Obtain QNX SDP 8.0 and the x86_64 QEMU Quick Start Target Image under the free non-commercial license at [QNX Everywhere](https://qnx.software/en/developers/get-started/qnx-everywhere).
+2. Source `qnxsdp-env.sh`, verify `q++ -V`, and cross-build: `bash scripts/build_qnx.sh gcc_ntox86_64`.
+3. Boot the x86_64 QEMU target (using software `-accel tcg` if hardware acceleration is unavailable), transfer `build/qnx/tradert`, `build/qnx/engine_test`, and input CSVs, run `uname -a`, `./engine_test`, and both `direct` and `native` workloads.
+4. Retrieve unmodified CSVs and metadata, verify equivalence with `python tools/verify_run.py`, and record actual evidence in [docs/QNX_EVIDENCE.md](docs/QNX_EVIDENCE.md). Never present host measurements as QNX evidence.
 
-## CLI
-`tradert input.csv output.csv [direct|native] [repeat=1] [budget_us=1000] [source=synthetic|historical]`
-Replay is as-fast-as-possible, not wall-clock market timing. Each repeat resets position. Generated orders are deterministic test stimuli, not a trading strategy. Risk checks occur before simulated bid/ask fills. Latency is synchronous submit-to-result, excluding file I/O; budget misses are counted after the fact. Native path is compiled only on QNX and uses `ChannelCreate`, `ConnectAttach`, `MsgSend`, `MsgReceive`, `MsgReply` in a separate server thread. Host direct mode is explicitly not QNX. Native code is not yet cross-built or target-tested in this package.
+## Team Workflow & Documentation
+- **Current Phase — Phase 2A (`feat/competitive-foundation`)**: Planning & documentation freeze only; individual Phase 2 branches (`feat/p2-core-qnx` for Person 1 ~60%, `feat/p2-bench-dashboard` for Person 2 ~40%) start only after explicit approval.
+- Key docs: [AGENTS.md](AGENTS.md) | [docs/FR_LIST.md](docs/FR_LIST.md) (32 FRs) | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | [docs/API_CONTRACT.md](docs/API_CONTRACT.md) | [docs/ROADMAP.md](docs/ROADMAP.md) | [docs/GITHUB_WORKFLOW.md](docs/GITHUB_WORKFLOW.md) | [docs/QNX_EVIDENCE.md](docs/QNX_EVIDENCE.md) | [docs/SUBMISSION.md](docs/SUBMISSION.md) | [data/README.md](data/README.md).
 
-## Team workflow
-**Phase 0.2 first:** review the revised shared architecture and run the complete host gate on `feat/foundation-v2`. Do not create individual branches before user approval. See `docs/GITHUB_WORKFLOW.md` for remote bootstrap, PR policy and GitHub settings, and `docs/ARCHITECTURE.md` for module boundaries. Phase 1 splits ~60/40 into Person 1 (Technical Lead, Engine & Data on `feat/core-data-qnx`) and Person 2 (Benchmark, Dashboard & Submission on `feat/benchmark-dashboard`). Freeze v1 contracts. Merge small reviewed PRs; never force-push. See `docs/SUBMISSION.md` for final gates.
-
-For equivalent target runs, use `python tools/verify_run.py native.csv --compare direct.csv` after copying the files to the host. This checks deterministic behavior, not QNX authenticity or relative speed.
-
-## License
-MIT for original source; team must verify rights before publishing all assets and data. QNX itself and SDK binaries are not included.
+## License & Compliance
+MIT for original source. QNX SDP binaries, QNX OS images, credentials, and restricted broker market feeds (`data/private/`) are never distributed in Git and must comply with the accepted non-commercial QNX license and broker data terms.
