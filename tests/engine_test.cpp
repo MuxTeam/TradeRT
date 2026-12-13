@@ -3,6 +3,7 @@
 #define _QNX_SOURCE
 #endif
 #endif
+#include "blackbox.hpp"
 #include "journal.hpp"
 #include "stress.hpp"
 #include "transport.hpp"
@@ -369,6 +370,36 @@ void test_profiles_stress_and_sched() {
 
         // Unwritable journal path -> throws cleanly
         check_throws([] { StateJournal j("/nonexistent_dir_tradert_xyz/j.log"); }, "unwritable journal fails closed");
+    }
+
+    // FR-43 & FR-48: Bounded FlightRecorder wrap, pre/post incident window freeze, dropped count & overhead
+    {
+        FlightRecorder bb(16, 4);
+        for (int i = 1; i <= 25; ++i) {
+            bb.record(BlackBoxEventType::RequestDone, i, 500, i, 10, 0);
+            if (i == 20) bb.trigger_incident("TEST_INCIDENT");
+        }
+        check(bb.triggered() && bb.frozen(), "blackbox froze after post_window");
+        check(bb.stored_count() == 16, "blackbox bounded at capacity 16");
+        check(bb.dropped_events() > 0, "blackbox tracks dropped events accurately");
+        auto snap = bb.snapshot();
+        check(snap.size() == 16 && snap.back().request_id == 24, "blackbox captured 4 post-incident events");
+        const std::string bpath = "tradert_test_blackbox.json";
+        bb.export_json(bpath, "engine_test", platform_name(), "direct", 1000);
+        std::ifstream bf(bpath);
+        check(bf.good(), "blackbox exported JSON");
+        bf.close();
+        std::remove(bpath.c_str());
+
+        // Measure hot-path FlightRecorder overhead (20,000 events)
+        FlightRecorder perf_bb(2048, 256);
+        const auto t0 = std::chrono::steady_clock::now();
+        for (int i = 1; i <= 20000; ++i) {
+            perf_bb.record(BlackBoxEventType::RequestDone, i, 100, 0, -1, 0);
+        }
+        const auto t1 = std::chrono::steady_clock::now();
+        auto ns_per_rec = std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count() / 20000;
+        std::cout << "BlackBox record overhead: ~" << ns_per_rec << " ns/event (dropped=" << perf_bb.dropped_events() << ")\n";
     }
 }
 
