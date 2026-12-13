@@ -6,7 +6,9 @@
 
 ## 1. Verified Toolchain & Target Environment
 - **Host Build Machine**: Windows 10 Pro (`10.0.19045`), VMware7,1 guest, AMD Ryzen 9 5950X (4 vCPUs), 8 GB RAM.
-- **QNX SDP 8.0 Toolchain** (`C:\Users\Administrator\qnx800`):
+- **QNX SDP 8.0 Toolchain & Installed Packages** (`C:\Users\Administrator\qnx800`, non-commercial QNX Everywhere license verified at `%USERPROFILE%\.qnx\license\licenses`):
+  - `com.qnx.qnx800`: `8.0.0.00141T202311271501L` (QNX SDP 8.0 Stable Build 141)
+  - `com.qnx.qnx800.quickstart.qemu`: `0.5.0.00050T202609021847L` (QNX SDP 8.0 Quick Start Target Image for QEMU Build 50)
   - `q++ -V`: `12.2.0,gcc_ntox86_64 (default)`, `12.2.0,gcc_ntoaarch64le`
   - Cross-build command (exit code `0`, zero warnings):
     ```cmd
