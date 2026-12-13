@@ -6,22 +6,22 @@
 
 ## 1. Verified Toolchain & Target Environment
 - **Host Build Machine**: Windows 10 Pro (`10.0.19045`), VMware7,1 guest, AMD Ryzen 9 5950X (4 vCPUs), 8 GB RAM.
-- **QNX SDP 8.0 Toolchain & Installed Packages** (`C:\Users\Administrator\qnx800`, non-commercial QNX Everywhere license verified at `%USERPROFILE%\.qnx\license\licenses`):
+- **QNX SDP 8.0 Toolchain & Installed Packages** (`<HOST_USER_HOME>\qnx800`, non-commercial QNX Everywhere license verified at `%USERPROFILE%\.qnx\license\licenses`):
   - `com.qnx.qnx800`: `8.0.0.00141T202311271501L` (QNX SDP 8.0 Stable Build 141)
   - `com.qnx.qnx800.quickstart.qemu`: `0.5.0.00050T202609021847L` (QNX SDP 8.0 Quick Start Target Image for QEMU Build 50)
   - `q++ -V`: `12.2.0,gcc_ntox86_64 (default)`, `12.2.0,gcc_ntoaarch64le`
   - Cross-build command (exit code `0`, zero warnings):
     ```cmd
-    call C:\Users\Administrator\qnx800\qnxsdp-env.bat
+    call <HOST_USER_HOME>\qnx800\qnxsdp-env.bat
     q++ -V gcc_ntox86_64 -std=c++17 -O2 -Wall -Wextra -Iinclude src/engine.cpp src/transport.cpp src/stress.cpp src/main.cpp -o build/qnx/tradert
     q++ -V gcc_ntox86_64 -std=c++17 -O2 -Wall -Wextra -Iinclude src/engine.cpp src/transport.cpp src/stress.cpp tests/engine_test.cpp -o build/qnx/engine_test
     ```
-- **QNX 8.0 Target Image**: Built from licensed local SDP 8.0 via `mkqnximage --type=qemu --arch=x86_64 --ssh-ident=... --noprompt` (stored outside repo in `C:\Users\Administrator\qnx-vm\output\`; never committed to Git).
+- **QNX 8.0 Target Image**: Built from licensed local SDP 8.0 via `mkqnximage --type=qemu --arch=x86_64 --ssh-ident=... --noprompt` (stored outside repo in `<HOST_USER_HOME>\qnx-vm\output\`; never committed to Git).
 - **QEMU Launch Command**:
   ```powershell
   qemu-system-x86_64.exe -accel tcg -smp 2 -cpu max -m 1G `
-    -kernel C:\Users\Administrator\qnx-vm\output\ifs.bin `
-    -drive file=C:\Users\Administrator\qnx-vm\output\disk-qemu,if=ide,format=raw,id=drv0 `
+    -kernel <HOST_USER_HOME>\qnx-vm\output\ifs.bin `
+    -drive file=<HOST_USER_HOME>\qnx-vm\output\disk-qemu,if=ide,format=raw,id=drv0 `
     -netdev user,id=net0,hostfwd=tcp:127.0.0.1:2222-:22 -device virtio-net-pci,netdev=net0 -display none
   ```
 - **Target `uname -a` & `pidin info`**:
@@ -149,3 +149,24 @@ All private/untracked handoff artifacts are ready locally (gitignored) for out-o
 - [x] Dataset source/scale/permission; synthetic or historical explicitly stated: `data/sample_ticks.csv` (synthetic) and `data/private/us100_ticks.csv` (`FTMO-Demo` `US100.cash`, `scale=100`, private/gitignored)
 - [x] Report percentile values, budget and miss count: Recorded in Section 2 above and in `results/qnx_verified/*.json`
 - [ ] Video timestamp showing actual QNX native run: Pending Person 2 demo video recording (`docs/SUBMISSION.md`)
+
+## Pending QNX 8.0 Target Acceptance Commands (Held Pending Runtime License Authorization)
+Once non-commercial QNX runtime authorization (`product-type 12`) is confirmed, execute on the QNX 8.0 x86_64 target:
+```sh
+# FR-34: Live QNX watchdog + enforced latch halt across tradert_riskd and tradert
+./tradert_riskd --service wd_svc --latch-file /tmp/wd.latch &
+./tradert_watchdog --service wd_svc --latch-file /tmp/wd.latch --interval-ms 100 --timeout-ms 50 --max-misses 2 --json-out /tmp/wd_live.json &
+kill -9 $(pidin -p tradert_riskd -F %a | tail -n 1)
+./tradert sample_ticks.csv /tmp/post_halt.csv native-proc 1 1000 synthetic --service wd_svc --latch-file /tmp/wd.latch --fault-out /tmp/latch_qnx.json
+
+# FR-38: Live QNX durable write-ahead journal recovery across restart
+./tradert sample_ticks.csv /tmp/j1.csv native 1 1000 synthetic --journal /tmp/qnx.journal --dedup-window 64
+./tradert sample_ticks.csv /tmp/j2.csv native 1 1000 synthetic --journal /tmp/qnx.journal --dedup-window 64
+
+# FR-43 & FR-48: Live QNX FlightRecorder capture in tradert and domain-neutral ipc_ping_demo
+./tradert sample_ticks.csv /tmp/bb.csv native 10 1000 synthetic --blackbox-out /tmp/tradert_qnx_bb.json
+./ipc_ping_demo --native --events 2000 --budget-us 1000 --fault-at 100 --fault-delay-ms 10 --blackbox-out /tmp/ping_qnx_bb.json
+
+# FR-41: Automated QNX one-command reproduction from host
+python scripts/reproduce.py --mode qnx --qnx-host root@127.0.0.1 --qnx-port 2222 --out-dir results/qnx_reproduction
+```
