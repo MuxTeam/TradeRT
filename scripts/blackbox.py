@@ -541,9 +541,16 @@ def cmd_package(args: argparse.Namespace) -> int:
     spec = {
         "schema_version": SCHEMA_VERSION,
         "package_type": "portable_incident_reproduction",
+        "reproduction_scope": "SYNTHETIC_FAULT_REPRODUCTION",
+        "is_exact_historical_replay": False,
         "created_utc": utc_now_iso(),
         "data_provenance": "synthetic_deterministic_lcg",
         "contains_private_market_data": False,
+        "reproduction_scope_note": (
+            "This package reproduces the deterministic fault mechanism and fail-closed "
+            "control flow on a synthetic LCG tick stream. It is NOT an exact replay of "
+            "historical market quotes or bare-metal QNX hardware timing."
+        ),
         "environment_created_on": {
             "system": platform.system(),
             "release": platform.release(),
@@ -594,6 +601,43 @@ def cmd_package(args: argparse.Namespace) -> int:
     return 0
 
 
+def validate_package_integrity(pkg_dir: Path, spec: Dict[str, Any]) -> None:
+    """Strictly verify schema version, required fields, provenance, and file checksums."""
+    if not isinstance(spec, dict):
+        raise ValueError("repro_spec.json root must be a JSON object")
+    if spec.get("schema_version") != SCHEMA_VERSION:
+        raise ValueError(
+            f"Unsupported package schema_version={spec.get('schema_version')!r} "
+            f"(expected {SCHEMA_VERSION!r})"
+        )
+    if spec.get("package_type") != "portable_incident_reproduction":
+        raise ValueError(f"Incompatible package_type={spec.get('package_type')!r}")
+    if spec.get("contains_private_market_data") is not False:
+        raise ValueError("Refusing package that declares or omits public-safe synthetic market data guarantee")
+    for req_key in ("workload", "fault_schedule", "cli_args", "deterministic_expectations"):
+        if req_key not in spec:
+            raise ValueError(f"Corrupted package: missing required section '{req_key}'")
+    w = spec["workload"]
+    if not isinstance(w, dict) or "file" not in w or "sha256" not in w:
+        raise ValueError("Corrupted package: workload section missing 'file' or 'sha256'")
+    workload_src = pkg_dir / w["file"]
+    if not workload_src.exists():
+        raise ValueError(f"Corrupted package: missing workload file '{w['file']}'")
+    actual_sha = sha256_file(workload_src)
+    if actual_sha != w["sha256"]:
+        raise ValueError(f"Corrupted package: workload SHA-256 mismatch ({actual_sha} != {w['sha256']})")
+    if "attached_incident_report" in spec:
+        rep = spec["attached_incident_report"]
+        rep_path = pkg_dir / rep.get("file", "")
+        if not rep_path.exists():
+            raise ValueError(f"Corrupted package: missing attached report '{rep.get('file')}'")
+        rep_sha = sha256_file(rep_path)
+        if rep_sha != rep.get("sha256"):
+            raise ValueError(
+                f"Corrupted package: attached incident_report SHA-256 mismatch ({rep_sha} != {rep.get('sha256')})"
+            )
+
+
 def cmd_replay(args: argparse.Namespace) -> int:
     pkg_dir = Path(args.package_dir)
     spec_path = pkg_dir / "repro_spec.json"
@@ -601,15 +645,15 @@ def cmd_replay(args: argparse.Namespace) -> int:
         print(f"[blackbox] ERROR: missing repro_spec.json in {pkg_dir}", file=sys.stderr)
         return 2
 
-    spec = load_json(str(spec_path))
-    assert spec is not None
+    try:
+        spec = load_json(str(spec_path))
+        assert spec is not None
+        validate_package_integrity(pkg_dir, spec)
+    except (ValueError, json.JSONDecodeError, OSError) as exc:
+        print(f"[blackbox] ERROR: package integrity check failed: {exc}", file=sys.stderr)
+        return 2
 
     workload_src = pkg_dir / spec["workload"]["file"]
-    actual_sha = sha256_file(workload_src)
-    expected_sha = spec["workload"]["sha256"]
-    if actual_sha != expected_sha:
-        print(f"[blackbox] ERROR: workload SHA-256 mismatch ({actual_sha} != {expected_sha})", file=sys.stderr)
-        return 2
 
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -669,8 +713,11 @@ def cmd_replay(args: argparse.Namespace) -> int:
     result = {
         "schema_version": SCHEMA_VERSION,
         "report_type": "blackbox_replay_verification",
+        "reproduction_scope": spec.get("reproduction_scope", "SYNTHETIC_FAULT_REPRODUCTION"),
+        "is_exact_historical_replay": bool(spec.get("is_exact_historical_replay", False)),
         "replayed_utc": utc_now_iso(),
         "package_dir": str(pkg_dir),
+        "package_integrity_verified": True,
         "workload_sha256_verified": True,
         "deterministic_reproduction_passed": all_pass,
         "deterministic_checks": checks,
@@ -700,9 +747,29 @@ def agg_stats(values: List[float]) -> Dict[str, float]:
     }
 
 
+def decision_sequence_sha256(csv_path: Path) -> str:
+    """Hash full decision sequence (seq, ts_ms, side, qty, decision, reason, pos_after), excluding timing columns."""
+    import csv as _csv
+    h = hashlib.sha256()
+    with csv_path.open("r", encoding="utf-8", newline="") as f:
+        reader = _csv.DictReader(f)
+        required = ("seq", "ts_ms", "side", "qty", "decision", "reason", "pos_after")
+        if not reader.fieldnames or any(c not in reader.fieldnames for c in required):
+            raise ValueError(f"Audit CSV missing required decision columns: {csv_path}")
+        for row in reader:
+            rec = "|".join(row[c] for c in required) + "\n"
+            h.update(rec.encode("utf-8"))
+    return h.hexdigest()
+
+
 def extract_run_metrics(meta: Dict[str, Any]) -> Dict[str, Any]:
     s = meta.get("summary", {})
     lat = meta.get("submit_latency_ns", {})
+    limits = meta.get("limits", {})
+    stress = meta.get("stress", {})
+    burst = meta.get("burst", {})
+    ks = meta.get("kill_switch", {})
+    reasons = s.get("reasons", {})
     return {
         "events": int(s.get("events", 0)),
         "filled": int(s.get("filled", 0)),
@@ -715,6 +782,32 @@ def extract_run_metrics(meta: Dict[str, Any]) -> Dict[str, Any]:
         "max_us": round(float(lat.get("max", 0)) / 1000.0, 3),
         "throughput_ops_per_sec": float(s.get("throughput_ops_per_sec", 0.0)),
         "platform": meta.get("platform", "UNKNOWN"),
+        "source": meta.get("source", "UNKNOWN"),
+        "repeat": meta.get("repeat", 1),
+        "replay_mode": meta.get("replay_mode", "fast"),
+        "replay_speed": meta.get("replay_speed", 1.0),
+        "dataset_sha256": meta.get("dataset_sha256"),
+        "limits_sig": {
+            "max_order": limits.get("max_order"),
+            "max_position": limits.get("max_position"),
+            "max_spread": limits.get("max_spread"),
+            "max_notional": limits.get("max_notional"),
+        },
+        "stress_sig": {
+            "workers": stress.get("workers", 0),
+            "intensity": stress.get("intensity", 0),
+            "duration_ms": stress.get("duration_ms", 0),
+        },
+        "burst_sig": {
+            "rate": burst.get("rate", 0),
+            "count": burst.get("count", 0),
+            "seed": burst.get("seed", 0),
+        },
+        "kill_switch_sig": {
+            "kill_at_tick": ks.get("kill_at_tick", -1),
+            "recover_at_tick": ks.get("recover_at_tick", -1),
+        },
+        "reasons_sig": {k: int(v) for k, v in sorted(reasons.items())} if isinstance(reasons, dict) else {},
         "fixed_priority": meta.get("scheduling", {}).get("fixed_priority"),
     }
 
@@ -729,13 +822,73 @@ def cmd_validate_fix(args: argparse.Namespace) -> int:
 
     before_runs = [extract_run_metrics(load_json(str(p)) or {}) for p in before_paths]
     after_runs = [extract_run_metrics(load_json(str(p)) or {}) for p in after_paths]
+    all_runs = before_runs + after_runs
 
-    # Equivalence checks (correctness & workload parity)
+    # Strengthened equivalence checks: workload config, risk limits, stress, burst, full reason distribution
     ref = before_runs[0]
-    equiv_events = all(r["events"] == ref["events"] for r in before_runs + after_runs)
-    equiv_fills = all(r["filled"] == ref["filled"] and r["rejected"] == ref["rejected"] for r in before_runs + after_runs)
-    equiv_budget = all(r["budget_us"] == ref["budget_us"] for r in before_runs + after_runs)
-    equivalent = equiv_events and equiv_fills and equiv_budget
+    equiv_events = all(r["events"] == ref["events"] for r in all_runs)
+    equiv_fills = all(r["filled"] == ref["filled"] and r["rejected"] == ref["rejected"] for r in all_runs)
+    equiv_reasons = all(r["reasons_sig"] == ref["reasons_sig"] for r in all_runs)
+    equiv_budget = all(r["budget_us"] == ref["budget_us"] for r in all_runs)
+    equiv_platform = all(r["platform"] == ref["platform"] and r["source"] == ref["source"] for r in all_runs)
+    equiv_workload_cfg = all(
+        r["repeat"] == ref["repeat"]
+        and r["replay_mode"] == ref["replay_mode"]
+        and r["replay_speed"] == ref["replay_speed"]
+        and r["limits_sig"] == ref["limits_sig"]
+        and r["stress_sig"] == ref["stress_sig"]
+        and r["burst_sig"] == ref["burst_sig"]
+        and r["kill_switch_sig"] == ref["kill_switch_sig"]
+        for r in all_runs
+    )
+
+    # Dataset checksum verification (from explicit --dataset / --dataset-sha256 or embedded meta dataset_sha256)
+    explicit_ds_sha = args.dataset_sha256
+    if args.dataset:
+        explicit_ds_sha = sha256_file(Path(args.dataset))
+    embedded_shas = [r["dataset_sha256"] for r in all_runs if r["dataset_sha256"]]
+    dataset_checksum_verified = False
+    dataset_checksum_match = True
+    if embedded_shas:
+        if len(embedded_shas) != len(all_runs) or len(set(embedded_shas)) != 1:
+            dataset_checksum_match = False
+        elif explicit_ds_sha and embedded_shas[0] != explicit_ds_sha:
+            dataset_checksum_match = False
+        else:
+            dataset_checksum_verified = True
+    elif explicit_ds_sha:
+        dataset_checksum_verified = True
+
+    # Full decision-sequence verification when audit CSVs are supplied
+    before_csvs = expand_paths(args.before_csv) if args.before_csv else []
+    after_csvs = expand_paths(args.after_csv) if args.after_csv else []
+    decision_sequence_verified = False
+    decision_sequence_match = True
+    decision_sequence_hash = None
+    if before_csvs or after_csvs:
+        if not before_csvs or not after_csvs:
+            decision_sequence_match = False
+        else:
+            try:
+                hashes = [decision_sequence_sha256(p) for p in before_csvs + after_csvs]
+                if len(set(hashes)) == 1:
+                    decision_sequence_verified = True
+                    decision_sequence_hash = hashes[0]
+                else:
+                    decision_sequence_match = False
+            except (ValueError, OSError):
+                decision_sequence_match = False
+
+    equivalent = (
+        equiv_events
+        and equiv_fills
+        and equiv_reasons
+        and equiv_budget
+        and equiv_platform
+        and equiv_workload_cfg
+        and dataset_checksum_match
+        and decision_sequence_match
+    )
 
     def summarize_group(runs: List[Dict[str, Any]]) -> Dict[str, Any]:
         return {
@@ -797,6 +950,22 @@ def cmd_validate_fix(args: argparse.Namespace) -> int:
                 f"(p99_improved={p99_improved}, misses_improved={misses_improved}, tp_improved={tp_improved})."
             )
 
+    limitations = [
+        "Statistical comparison is valid for the tested environment only; QEMU TCG "
+        "measurements do not establish bare-metal QNX hardware real-time bounds."
+    ]
+    if not decision_sequence_verified:
+        limitations.append(
+            "Per-row audit CSVs were not supplied (--before-csv / --after-csv); decision "
+            "equivalence was verified via aggregate per-reason counts rather than full "
+            "row-by-row decision-sequence hashing."
+        )
+    if not dataset_checksum_verified:
+        limitations.append(
+            "Dataset SHA-256 checksum was not supplied or embedded in metadata; verify "
+            "dataset provenance externally or pass --dataset / --dataset-sha256."
+        )
+
     report = {
         "schema_version": SCHEMA_VERSION,
         "report_type": "blackbox_fix_validation",
@@ -807,17 +976,23 @@ def cmd_validate_fix(args: argparse.Namespace) -> int:
             "equivalent_workload": equivalent,
             "events_match": equiv_events,
             "decisions_match": equiv_fills,
+            "reason_breakdown_match": equiv_reasons,
             "budget_match": equiv_budget,
+            "platform_and_source_match": equiv_platform,
+            "workload_config_match": equiv_workload_cfg,
+            "dataset_checksum_match": dataset_checksum_match,
+            "dataset_checksum_verified": dataset_checksum_verified,
+            "dataset_sha256": explicit_ds_sha or (embedded_shas[0] if embedded_shas else None),
+            "decision_sequence_match": decision_sequence_match,
+            "decision_sequence_verified": decision_sequence_verified,
+            "decision_sequence_sha256": decision_sequence_hash,
         },
         "before_files": [str(p) for p in before_paths],
         "after_files": [str(p) for p in after_paths],
         "before_summary": b_sum,
         "after_summary": a_sum,
         "deltas": deltas,
-        "limitations": [
-            "Statistical comparison is valid for the tested environment only; QEMU TCG "
-            "measurements do not establish bare-metal QNX hardware real-time bounds."
-        ],
+        "limitations": limitations,
     }
 
     out_path = Path(args.output)
@@ -862,6 +1037,10 @@ def build_parser() -> argparse.ArgumentParser:
     vf = sub.add_parser("validate-fix", help="Compare multi-repetition before/after experiment JSONs")
     vf.add_argument("--before", nargs="+", required=True, help="Before-fix meta JSON paths or globs")
     vf.add_argument("--after", nargs="+", required=True, help="After-fix meta JSON paths or globs")
+    vf.add_argument("--before-csv", nargs="+", help="Optional before-fix audit CSVs for full row-by-row decision-sequence hash verification")
+    vf.add_argument("--after-csv", nargs="+", help="Optional after-fix audit CSVs for full row-by-row decision-sequence hash verification")
+    vf.add_argument("--dataset", help="Optional dataset file path whose SHA-256 will be recorded/verified")
+    vf.add_argument("--dataset-sha256", help="Optional expected dataset SHA-256 hex digest")
     vf.add_argument("--output", required=True, help="Output fix validation JSON path")
     vf.set_defaults(func=cmd_validate_fix)
 

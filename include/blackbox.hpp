@@ -1,6 +1,17 @@
 #pragma once
 // FR-43 & FR-48: Bounded circular real-time Incident Flight Recorder & reusable integration API.
 // Zero dynamic allocation and zero disk I/O on the record() hot path.
+//
+// THREAD-SAFETY CONTRACT (SUPPORTED USAGE):
+// - FlightRecorder is a SINGLE-PRODUCER, UNSYNCHRONIZED recorder designed for zero-lock
+//   hot-path invocation (~35 ns/event).
+// - All calls to record() and trigger_incident() MUST execute on a single owning producer
+//   thread (or under caller-managed external synchronization).
+// - snapshot() and export_json() MUST only be invoked AFTER the producer loop has stopped
+//   (quiesced) or under external mutual exclusion. Concurrent record() + snapshot() is NOT
+//   supported and would constitute a data race.
+// - For multi-threaded applications, allocate one FlightRecorder per producer thread and
+//   merge exported JSON timelines offline.
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -74,6 +85,9 @@ class FlightRecorder {
     }
 
 public:
+    FlightRecorder(const FlightRecorder&) = delete;
+    FlightRecorder& operator=(const FlightRecorder&) = delete;
+
     explicit FlightRecorder(size_t capacity = 2048, size_t post_window = 256)
         : capacity_(capacity), post_window_(post_window), origin_(std::chrono::steady_clock::now()) {
         if (capacity_ < 8 || capacity_ > 65536)
@@ -150,6 +164,7 @@ public:
           << "  \"platform\": \"" << esc(platform) << "\",\n"
           << "  \"mode\": \"" << esc(mode) << "\",\n"
           << "  \"clock_domain\": \"std::chrono::steady_clock_relative_ns\",\n"
+          << "  \"thread_safety\": \"single_producer_unsynchronized_hot_path\",\n"
           << "  \"budget_us\": " << budget_us << ",\n"
           << "  \"capacity\": " << capacity_ << ",\n"
           << "  \"post_window\": " << post_window_ << ",\n"
