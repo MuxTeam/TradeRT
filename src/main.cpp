@@ -1,3 +1,4 @@
+#include "journal.hpp"
 #include "stress.hpp"
 #include "transport.hpp"
 #include <algorithm>
@@ -108,12 +109,19 @@ int main(int argc, char** argv) {
         std::int64_t ov_order = 0, ov_pos = 0, ov_spread = 0, ov_notional = 0;
 
         StressConfig stress_cfg{};
-        bool set_sw = false, set_si = false, set_sd = false;
+        bool set_sw = false, set_si = false, set_sd = false, set_spri = false;
 
         SchedConfig sched_cfg{};
-        bool set_spol = false, set_sprio = false, set_sscope = false;
+        bool set_spol = false, set_sprio = false, set_sscope = false, set_timeout = false, set_dedup = false;
         std::string service_name = "tradert_riskd";
         bool set_svc = false;
+
+        std::string fault_type = "none";
+        std::int64_t fault_at_tick = -1;
+        std::int64_t fault_delay_ms = 50;
+        std::string fault_out;
+        std::string journal_path;
+        bool set_ftype = false, set_fat = false, set_fdelay = false, set_fout = false, set_journal = false;
 
         std::string replay_mode = "fast";
         double replay_speed = 1.0;
@@ -133,7 +141,9 @@ int main(int argc, char** argv) {
 
         for (int i = 1; i < argc; ++i) {
             std::string arg = argv[i];
-            if (arg.rfind("--", 0) == 0) {
+            if (arg == "--fixed-priority") {
+                sched_cfg.fixed_priority = true;
+            } else if (arg.rfind("--", 0) == 0) {
                 std::string key = arg, val;
                 auto eq = arg.find('=');
                 if (eq != std::string::npos) {
@@ -155,10 +165,18 @@ int main(int argc, char** argv) {
                 else if (key == "--stress-workers") { dup(set_sw); stress_cfg.workers = static_cast<int>(parse_int(val)); }
                 else if (key == "--stress-intensity") { dup(set_si); stress_cfg.intensity = static_cast<int>(parse_int(val)); }
                 else if (key == "--stress-duration-ms") { dup(set_sd); stress_cfg.duration_ms = parse_int(val); }
+                else if (key == "--stress-priority") { dup(set_spri); stress_cfg.priority = static_cast<int>(parse_int(val)); }
                 else if (key == "--sched-policy") { dup(set_spol); sched_cfg.policy = parse_sched_policy(val); }
                 else if (key == "--sched-priority") { dup(set_sprio); sched_cfg.priority = static_cast<int>(parse_int(val)); }
                 else if (key == "--sched-scope") { dup(set_sscope); sched_cfg.scope = parse_sched_scope(val); }
+                else if (key == "--ipc-timeout-ms") { dup(set_timeout); sched_cfg.ipc_timeout_ms = parse_int(val); }
+                else if (key == "--dedup-window") { dup(set_dedup); sched_cfg.dedup_window = static_cast<size_t>(parse_int(val)); }
                 else if (key == "--service-name") { dup(set_svc); service_name = val; }
+                else if (key == "--fault-type") { dup(set_ftype); fault_type = val; }
+                else if (key == "--fault-at-tick") { dup(set_fat); fault_at_tick = parse_int(val); }
+                else if (key == "--fault-delay-ms") { dup(set_fdelay); fault_delay_ms = parse_int(val); }
+                else if (key == "--fault-out") { dup(set_fout); fault_out = val; }
+                else if (key == "--journal") { dup(set_journal); journal_path = val; }
                 else if (key == "--replay-mode") { dup(set_rmode); replay_mode = val; }
                 else if (key == "--replay-speed") { dup(set_rspeed); replay_speed = parse_double(val); }
                 else if (key == "--burst-rate") { dup(set_brate); burst_rate = parse_int(val); }
@@ -246,15 +264,25 @@ int main(int argc, char** argv) {
         if (measure_queue) queue_delays.reserve(ticks.size() * static_cast<size_t>(repeat));
         std::vector<KillTransition> transitions;
 
+        std::unique_ptr<StateJournal> journal;
+        if (set_journal) journal = std::make_unique<StateJournal>(journal_path);
+
+        bool fault_triggered = false;
+        std::int64_t fault_detect_ms = -1;
+        std::int64_t fault_pos_before = 0;
+        std::int64_t fault_pos_after = 0;
+        size_t fault_affected = 0;
+        std::string fault_outcome = "NONE";
+        bool fault_halted = false;
+
         SchedReport last_sched{};
         CpuStress stress(stress_cfg);
         const auto wall_start = std::chrono::steady_clock::now();
 
-        for (std::int64_t run = 1; run <= repeat; ++run) {
+        for (std::int64_t run = 1; run <= repeat && !fault_halted; ++run) {
             auto transport = (mode == "native-proc")
                 ? make_proc_transport(service_name, sched_cfg)
                 : make_transport(mode == "native", limits, sched_cfg);
-            last_sched = transport->sched_report();
             const auto run_start = std::chrono::steady_clock::now();
             const std::int64_t first_ts = ticks[0].ts_ms;
             auto scheduled_time = run_start;
@@ -279,6 +307,27 @@ int main(int argc, char** argv) {
                 Order o{next_order_id, t.ts_ms, t.bid, t.ask, pattern == 4 ? 50 : 5,
                         (pattern == 5 || pattern == 6 || pattern == 7) ? -1 : 1};
 
+                // FR-33: Controlled deterministic fault injection
+                if (fault_type != "none" && run == 1 && idx == fault_at_tick) {
+                    fault_triggered = true;
+                    fault_pos_before = events.empty() ? 0 : events.back().r.position;
+                    if (fault_type == "delay") {
+                        transport->inject_delay_ms(fault_delay_ms);
+                    } else if (fault_type == "unresponsive") {
+                        transport->inject_hang_ms(fault_delay_ms);
+                    } else if (fault_type == "duplicate" && !events.empty()) {
+                        o.id = events.back().o.id;
+                    } else if (fault_type == "out-of-order") {
+                        o.ts_ms = -1;
+                    } else if (fault_type == "drop-tick") {
+                        ++fault_affected;
+                        fault_outcome = "TICK_DROPPED_NO_FILL";
+                        fault_pos_after = fault_pos_before;
+                        fault_detect_ms = 0;
+                        continue;
+                    }
+                }
+
                 if (measure_queue) {
                     if (replay_mode == "paced") {
                         double offset_ns = static_cast<double>(t.ts_ms - first_ts) * 1e6 / replay_speed;
@@ -299,11 +348,31 @@ int main(int argc, char** argv) {
                 }
 
                 const auto start = std::chrono::steady_clock::now();
-                auto r = transport->submit(o);
+                auto out_res = transport->submit_checked(o);
                 const auto stop = std::chrono::steady_clock::now();
                 auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(stop - start).count();
-                events.push_back({o, r, ns, run});
+
+                if (out_res.outcome == OutcomeClass::UnknownOutcome || out_res.outcome == OutcomeClass::ServiceUnavailable) {
+                    if (journal) journal->append_uncertain(o.id);
+                    fault_detect_ms = ns / 1000000;
+                    fault_outcome = outcome_class_name(out_res.outcome);
+                    fault_affected = ticks.size() - i;
+                    fault_pos_after = fault_pos_before;
+                    fault_halted = true;
+                    break;
+                }
+                if (fault_triggered && run == 1 && idx == fault_at_tick) {
+                    fault_detect_ms = ns / 1000000;
+                    fault_outcome = outcome_class_name(out_res.outcome);
+                    fault_affected = 1;
+                    fault_pos_after = out_res.result.position;
+                }
+                if (journal && out_res.result.reason == Reason::Filled) {
+                    journal->append_commit(o.id, o.side, o.qty, out_res.result.fill_price, out_res.result.position);
+                }
+                events.push_back({o, out_res.result, ns, run});
             }
+            last_sched = transport->sched_report();
         }
 
         const auto wall_stop = std::chrono::steady_clock::now();
@@ -315,7 +384,7 @@ int main(int argc, char** argv) {
         if (!out) throw std::runtime_error("Cannot write output");
         out << "platform,mode,source,run,order_id,ts_ms,side,qty,bid_ticks,ask_ticks,result,fill_ticks,position,latency_ns,budget_us,deadline_miss\n";
         size_t filled = 0, misses = 0;
-        size_t c_inv = 0, c_spr = 0, c_qty = 0, c_not = 0, c_pos = 0, c_ks = 0;
+        size_t c_inv = 0, c_spr = 0, c_qty = 0, c_not = 0, c_pos = 0, c_ks = 0, c_dup = 0;
         std::vector<std::int64_t> latencies;
         latencies.reserve(events.size());
 
@@ -333,6 +402,7 @@ int main(int argc, char** argv) {
                 case Reason::Notional: ++c_not; break;
                 case Reason::Position: ++c_pos; break;
                 case Reason::KillSwitch: ++c_ks; break;
+                case Reason::Duplicate: ++c_dup; break;
             }
             out << platform_name() << ',' << csv_mode << ',' << source << ',' << e.run << ',' << o.id << ',' << o.ts_ms
                 << ',' << (o.side == 1 ? "BUY" : "SELL") << ',' << o.qty << ',' << o.bid << ',' << o.ask << ','
@@ -368,12 +438,15 @@ int main(int argc, char** argv) {
                << "    \"requested_policy\": \"" << json_escape(last_sched.requested_policy) << "\",\n"
                << "    \"requested_priority\": " << last_sched.requested_priority << ",\n"
                << "    \"scope\": \"" << json_escape(last_sched.scope) << "\",\n"
+               << "    \"fixed_priority\": " << (last_sched.fixed_priority ? "true" : "false") << ",\n"
                << "    \"effective_policy\": \"" << json_escape(last_sched.effective_policy) << "\",\n"
                << "    \"effective_priority\": " << last_sched.effective_priority << ",\n"
                << "    \"applied\": " << (last_sched.applied ? "true" : "false") << ",\n"
                << "    \"client_effective_policy\": \"" << json_escape(last_sched.client_effective_policy) << "\",\n"
                << "    \"client_effective_priority\": " << last_sched.client_effective_priority << ",\n"
                << "    \"client_applied\": " << (last_sched.client_applied ? "true" : "false") << ",\n"
+               << "    \"observed_server_prio_min\": " << last_sched.observed_server_prio_min << ",\n"
+               << "    \"observed_server_prio_max\": " << last_sched.observed_server_prio_max << ",\n"
                << "    \"note\": \"" << json_escape(last_sched.note) << "\"\n"
                << "  },\n"
                << "  \"stress\": {\n"
@@ -440,9 +513,29 @@ int main(int argc, char** argv) {
             if (!mf) throw std::runtime_error("Metadata JSON write failed");
         }
 
+        if (set_fout) {
+            std::ofstream ff(fault_out);
+            if (!ff) throw std::runtime_error("Cannot write fault JSON: " + fault_out);
+            ff << "{\n"
+               << "  \"fault_type\": \"" << json_escape(fault_type) << "\",\n"
+               << "  \"fault_at_tick\": " << fault_at_tick << ",\n"
+               << "  \"fault_delay_ms\": " << fault_delay_ms << ",\n"
+               << "  \"ipc_timeout_ms\": " << sched_cfg.ipc_timeout_ms << ",\n"
+               << "  \"triggered\": " << (fault_triggered ? "true" : "false") << ",\n"
+               << "  \"detection_latency_ms\": " << fault_detect_ms << ",\n"
+               << "  \"affected_requests\": " << fault_affected << ",\n"
+               << "  \"position_before\": " << fault_pos_before << ",\n"
+               << "  \"position_after\": " << fault_pos_after << ",\n"
+               << "  \"position_preserved\": " << (fault_pos_before == fault_pos_after ? "true" : "false") << ",\n"
+               << "  \"outcome_classification\": \"" << json_escape(fault_outcome) << "\",\n"
+               << "  \"halted_fail_closed\": " << (fault_halted ? "true" : "false") << "\n"
+               << "}\n";
+        }
+
         std::cout << "Platform=" << platform_name() << " mode=" << mode << " source=" << source
                   << " events=" << events.size() << " filled=" << filled
-                  << " rejected=" << (events.size() - filled) << " budget_misses=" << misses << '\n';
+                  << " rejected=" << (events.size() - filled) << " budget_misses=" << misses
+                  << (fault_halted ? " status=HALTED_FAIL_CLOSED" : "") << '\n';
         return 0;
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';

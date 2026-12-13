@@ -1,5 +1,9 @@
 #include "stress.hpp"
 #include <stdexcept>
+#ifdef __QNXNTO__
+#include <pthread.h>
+#include <sched.h>
+#endif
 
 namespace tradert {
 
@@ -10,6 +14,8 @@ CpuStress::CpuStress(const StressConfig& cfg) : cfg_(cfg) {
         throw std::runtime_error("Invalid stress intensity (allowed 1..100)");
     if (cfg_.duration_ms < 1 || cfg_.duration_ms > max_stress_duration_ms)
         throw std::runtime_error("Invalid stress duration_ms (allowed 1..60000)");
+    if (cfg_.priority != -1 && (cfg_.priority < 1 || cfg_.priority > 31))
+        throw std::runtime_error("Invalid stress priority (allowed 1..31)");
     if (cfg_.workers == 0) return;
 
     start_ = std::chrono::steady_clock::now();
@@ -22,6 +28,13 @@ CpuStress::CpuStress(const StressConfig& cfg) : cfg_(cfg) {
         threads_.reserve(static_cast<size_t>(cfg_.workers));
         for (int w = 0; w < cfg_.workers; ++w) {
             threads_.emplace_back([this, w, deadline, busy_us, sleep_us]() {
+#ifdef __QNXNTO__
+                if (cfg_.priority >= 1 && cfg_.priority <= 31) {
+                    struct sched_param sp{};
+                    sp.sched_priority = cfg_.priority;
+                    pthread_setschedparam(pthread_self(), SCHED_RR, &sp);
+                }
+#endif
                 std::uint64_t x = 0x9e3779b97f4a7c15ULL ^ static_cast<std::uint64_t>(w + 1);
                 std::uint64_t local_iters = 0;
                 while (!stop_.load(std::memory_order_relaxed)) {
@@ -30,7 +43,6 @@ CpuStress::CpuStress(const StressConfig& cfg) : cfg_(cfg) {
                     const auto busy_end = std::min(deadline, slice_start + busy_us);
                     while (std::chrono::steady_clock::now() < busy_end) {
                         if (stop_.load(std::memory_order_relaxed)) break;
-                        // Bounded deterministic integer work
                         for (int k = 0; k < 256; ++k) {
                             x ^= x << 13;
                             x ^= x >> 7;

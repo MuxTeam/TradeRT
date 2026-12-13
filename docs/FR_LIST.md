@@ -53,10 +53,25 @@
 
 | ID | Requirement | Priority | Owner | Dependencies | Acceptance | Status |
 |---|---|---|---|---|---|---|
-| FR-28 | QNX kernel tracing and latency investigation | P2 | 1 | FR-08 | `tracelogger` / `traceprinter` + `scripts/analyze_qnx_trace.py` JSON summaries of dispatch & IPC intervals | Implemented & Verified (`trace_def_summary.json`, `trace_both_summary.json`) |
+| FR-28 | QNX kernel tracing and latency investigation | P2 | 1 | FR-08 | `tracelogger` / `traceprinter` + `scripts/analyze_qnx_trace.py` JSON summaries of dispatch & IPC intervals | Implemented & Verified (`trace_def_summary.json`, `trace_both_summary.json`, `pi_inh/pi_fix`) |
 | FR-29 | Separate-process risk service isolation | P2 | 1 | FR-08 | `tradert_riskd` (`name_attach`) + fail-closed `native-proc` (`name_open`/`MsgSend`), preserving `direct`/`native` modes | Implemented & Verified (QNX 8.0.0: 100k equiv + fail-closed PASS) |
 
-**Total Functional Requirements**: **32** (14 Phase 1 preserved + 18 Phase 2 added).
+## Phase 3 Grand Prize Reliability & QNX Laboratory Requirements (FR-33 – FR-42)
+
+| ID | Requirement | Priority | Owner | Dependencies | Acceptance | Status |
+|---|---|---|---|---|---|---|
+| FR-33 | Chaos Engineering Lab (controlled local fault injection) | P0 | 1 | FR-08, FR-35 | Configurable local fault injection (`delay`, `unresponsive`, `duplicate`, `out-of-order`, `drop-tick`, `riskd` kill) with timing, detection latency, position integrity, and structured JSON fault output | Implemented & Verified (Host + QNX 8.0.0) |
+| FR-34 | QNX Native Watchdog | P0 | 1 | FR-29, FR-35 | Independent `tradert_watchdog` using QNX `ChannelCreate`/`SIGEV_PULSE_INIT`/`timer_create(CLOCK_MONOTONIC)`/`MsgReceivePulse`/`TimerTimeout`+`MsgSend`; explicit `STARTING->HEALTHY->DEGRADED->HALTED_SAFE` transitions and JSON log | Implemented & Verified (QNX 8.0.0: `HALTED_SAFE` in ~200 ms after `kill -9`) |
+| FR-35 | IPC Timeout and Fail-Closed Protection | P0 | 1 | FR-08 | Bounded `TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_SEND\|_NTO_TIMEOUT_REPLY)`, explicit QNX unblock-channel semantics, 4 outcome classes (`CONFIRMED_EXECUTION`, `CONFIRMED_REJECTION`, `UNKNOWN_OUTCOME`, `SERVICE_UNAVAILABLE`), never retries unknown outcome, halts fail-closed | Implemented & Verified (Host + QNX 8.0.0 `ETIMEDOUT` in 31 ms) |
+| FR-36 | QNX Priority Inheritance Laboratory | P0 | 1 | FR-16, FR-28 | Opt-in `--fixed-priority` (`_NTO_CHF_FIXED_PRIORITY`), live server priority sampling during `MsgReceive`, 5× interleaved priority inversion experiment (client `rr:18`, server `rr:10`, stress `rr:14`) + kernel traces | Implemented & Verified (QNX 8.0.0: `3.8` vs `670.4` misses; `srv_during_ipc=18` vs `10`) |
+| FR-37 | Bounded Duplicate Prevention | P1 | 1 | FR-04 | Opt-in `--dedup-window N` ring/set in `Engine` rejecting duplicate `order_id`s with `DUPLICATE` and zero position mutation | Implemented & Verified (Host + QNX 8.0.0 `engine_test`) |
+| FR-38 | Append-Only State Recovery Journal | P1 | 1 | FR-35, FR-37 | Lightweight CRC32 append-only `StateJournal` (`COMMIT`/`UNCERTAIN`/`RECONCILED`); fails closed on corruption or uncertain outcomes; requires explicit reconciliation; never silently resets position | Implemented & Verified (Host + QNX 8.0.0 `engine_test`) |
+| FR-39 | Rule-Based Configuration Advisor | P1 | 1 | FR-22..25 | Pure Python stdlib `scripts/advise_config.py` ranking verified summaries against user constraints, explaining recommendations, returning `INSUFFICIENT_EVIDENCE`/`NO_SUITABLE_CONFIGURATION`, explicit QEMU non-generalization disclosure | Implemented & Verified |
+| FR-40 | Universal Workload Testing | P1 | 1 | FR-08, FR-35 | Reusable `include/workload.hpp` (`WorkloadSpec`) + domain-neutral `examples/ipc_ping_demo.cpp` verified on host & QNX 8.0.0 (`5,000` native pings, `p50=17.12 µs`, `p99=106.34 µs`, `0` misses) | Implemented & Verified (Host + QNX 8.0.0) |
+| FR-41 | One-Command Reproduction | P0 | 1 | FR-01..40 | Pure Python stdlib `scripts/reproduce.py` (`--mode host` & `--mode qnx`); builds, generates synthetic data, runs tests/benchmarks/faults/advisor/report with zero private data or QNX redistribution | Implemented & Verified (`Host reproduction PASS`) |
+| FR-42 | Reproducible Evidence Package | P0 | 1 | FR-41 | Machine-readable public-safe `results/evidence_package/manifest.json` with Git SHA, compiler, OS, dataset SHA-256, commands, output SHA-256s, test/fault/benchmark summaries, and limitations | Implemented & Verified |
+
+**Total Functional Requirements**: **42** (14 Phase 1 + 18 Phase 2 + 10 Phase 3 — **42/42 Implemented & Verified**).
 
 ## Non-Functional Requirements (NFR-01 – NFR-09)
 - **NFR-01**: Single-command host build/test (`python scripts/verify_host.py`); C++17 stdlib + QNX native APIs, Python stdlib, CMake, and standalone offline HTML only.

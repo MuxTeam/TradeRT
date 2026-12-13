@@ -11,9 +11,10 @@ constexpr int max_stress_workers = 16;
 constexpr std::int64_t max_stress_duration_ms = 60000;
 
 struct StressConfig {
-    int workers = 0;               // 0..16 (0 = disabled)
-    int intensity = 50;            // 1..100 (% duty cycle per 10ms slice)
+    int workers = 0;                 // 0..16 (0 = disabled)
+    int intensity = 50;              // 1..100 (% duty cycle per 10ms slice)
     std::int64_t duration_ms = 5000; // 1..60000 hard auto-stop bound
+    int priority = -1;               // -1 = default; 1..31 on QNX (for controlled FR-36 priority inversion)
 };
 
 class CpuStress {

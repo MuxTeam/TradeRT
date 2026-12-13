@@ -1,6 +1,9 @@
+#include "journal.hpp"
 #include "stress.hpp"
 #include "transport.hpp"
 #include <chrono>
+#include <cstdio>
+#include <fstream>
 #include <iostream>
 #include <stdexcept>
 #include <thread>
@@ -213,17 +216,101 @@ void test_profiles_stress_and_sched() {
         auto def_t = make_transport(true);
         auto def_rep = def_t->sched_report();
         check(def_rep.effective_priority > 0 && def_rep.client_effective_priority > 0, "qnx default effective prios");
-        auto elev_srv = make_transport(true, Limits{}, SchedConfig{SchedPolicy::Rr, 15, SchedScope::Server});
-        auto rep_srv = elev_srv->sched_report();
-        check(rep_srv.applied && rep_srv.effective_policy == "rr" && rep_srv.effective_priority == 15 && !rep_srv.client_applied, "qnx server-only rr:15");
-        auto elev_cli = make_transport(true, Limits{}, SchedConfig{SchedPolicy::Rr, 15, SchedScope::Client});
-        auto rep_cli = elev_cli->sched_report();
-        check(!rep_cli.applied && rep_cli.client_applied && rep_cli.client_effective_priority == 15, "qnx client-only rr:15");
-        auto elev_both = make_transport(true, Limits{}, SchedConfig{SchedPolicy::Rr, 15, SchedScope::Both});
-        auto rep_both = elev_both->sched_report();
-        check(rep_both.applied && rep_both.effective_priority == 15 && rep_both.client_applied && rep_both.client_effective_priority == 15, "qnx both rr:15");
-        auto r = elev_both->submit(Order{1, 0, 10000, 10002, 5, 1});
-        check(r.reason == Reason::Filled && r.position == 5, "qnx elevated both submit");
+        {
+            auto elev_srv = make_transport(true, Limits{}, SchedConfig{SchedPolicy::Rr, 15, SchedScope::Server});
+            auto rep_srv = elev_srv->sched_report();
+            check(rep_srv.applied && rep_srv.effective_policy == "rr" && rep_srv.effective_priority == 15 && !rep_srv.client_applied, "qnx server-only rr:15");
+        }
+        {
+            auto elev_cli = make_transport(true, Limits{}, SchedConfig{SchedPolicy::Rr, 15, SchedScope::Client});
+            auto rep_cli = elev_cli->sched_report();
+            check(!rep_cli.applied && rep_cli.client_applied && rep_cli.client_effective_priority == 15, "qnx client-only rr:15");
+        }
+        {
+            auto elev_both = make_transport(true, Limits{}, SchedConfig{SchedPolicy::Rr, 15, SchedScope::Both});
+            auto rep_both = elev_both->sched_report();
+            check(rep_both.applied && rep_both.effective_priority == 15 && rep_both.client_applied && rep_both.client_effective_priority == 15, "qnx both rr:15");
+            auto r = elev_both->submit(Order{1, 0, 10000, 10002, 5, 1});
+            check(r.reason == Reason::Filled && r.position == 5, "qnx elevated both submit");
+        }
+
+        // FR-36: Verify priority inheritance enabled vs _NTO_CHF_FIXED_PRIORITY disabled
+        {
+            SchedConfig sc_inh{SchedPolicy::Rr, 18, SchedScope::Client, false, 0, 0};
+            auto t_inh = make_transport(true, Limits{}, sc_inh);
+            auto r = t_inh->submit(Order{1, 0, 10000, 10002, 5, 1});
+            check(r.reason == Reason::Filled, "qnx prio inh fill");
+            auto rep_inh = t_inh->sched_report();
+            check(rep_inh.observed_server_prio_max == 18, "qnx server inherited prio 18 during MsgReceive");
+        }
+        {
+            SchedConfig sc_fix{SchedPolicy::Rr, 18, SchedScope::Client, true, 0, 0};
+            auto t_fix = make_transport(true, Limits{}, sc_fix);
+            auto r = t_fix->submit(Order{1, 0, 10000, 10002, 5, 1});
+            check(r.reason == Reason::Filled, "qnx fixed prio fill");
+            auto rep_fix = t_fix->sched_report();
+            check(rep_fix.fixed_priority && rep_fix.observed_server_prio_max == rep_fix.effective_priority && rep_fix.observed_server_prio_max < 18, "qnx fixed prio stayed fixed");
+        }
+    }
+
+    // FR-35: Bounded IPC timeout -> UnknownOutcome -> fail-closed (no retry, blocks further fills)
+    {
+        SchedConfig sc_to{SchedPolicy::Default, -1, SchedScope::Server, false, 20, 0};
+        auto tr = make_transport(native_available(), Limits{}, sc_to);
+        auto ok = tr->submit_checked(Order{1, 0, 10000, 10002, 5, 1});
+        check(ok.outcome == OutcomeClass::ConfirmedExecution && ok.result.position == 5, "pre-timeout fill");
+        tr->inject_hang_ms(120);
+        auto unk = tr->submit_checked(Order{2, 1, 10000, 10002, 5, 1});
+        check(unk.outcome == OutcomeClass::UnknownOutcome && tr->uncertain_halted(), "timeout yields UnknownOutcome + halted");
+        auto blocked = tr->submit_checked(Order{3, 2, 10000, 10002, 5, 1});
+        check(blocked.outcome == OutcomeClass::ServiceUnavailable, "post-timeout blocked fail-closed");
+    }
+
+    // FR-37: Bounded duplicate order_id prevention
+    {
+        Engine dup_eng(Limits{}, 64);
+        auto r1 = dup_eng.process(Order{42, 0, 10000, 10002, 5, 1});
+        check(r1.reason == Reason::Filled && r1.position == 5, "dedup first fill");
+        auto r2 = dup_eng.process(Order{42, 1, 10000, 10002, 5, 1});
+        check(r2.reason == Reason::Duplicate && r2.fill_price == 0 && r2.position == 5, "dedup blocks duplicate");
+    }
+
+    // FR-38: Append-only CRC32 journal recovery, corruption fail-closed, and explicit reconciliation
+    {
+        const std::string jpath = "tradert_test_journal.tmp";
+        std::remove(jpath.c_str());
+        {
+            StateJournal j(jpath);
+            j.append_commit(1, 1, 5, 10002, 5);
+            j.append_commit(2, 1, 5, 10002, 10);
+        }
+        auto rec = StateJournal::recover(jpath);
+        check(rec.ok && !rec.fail_closed && rec.recovered_position == 10 && rec.committed_entries == 2, "journal clean recover");
+
+        // Append UNCERTAIN -> must fail closed until explicit reconciliation
+        {
+            StateJournal j(jpath);
+            j.append_uncertain(3);
+        }
+        auto rec_u = StateJournal::recover(jpath);
+        check(!rec_u.ok && rec_u.fail_closed && rec_u.has_uncertain, "journal uncertain fails closed");
+
+        // Explicit reconciliation clears uncertain flag
+        {
+            StateJournal j(jpath);
+            j.append_reconciled(10, "operator_verified");
+        }
+        auto rec_ok = StateJournal::recover(jpath);
+        check(rec_ok.ok && !rec_ok.fail_closed && rec_ok.recovered_position == 10, "journal explicit reconcile");
+
+        // Corrupt line -> must fail closed
+        {
+            std::ofstream bad(jpath, std::ios::app);
+            bad << "COMMIT 4 1 5 10002 15 deadbeef\n";
+        }
+        auto rec_bad = StateJournal::recover(jpath);
+        check(!rec_bad.ok && rec_bad.fail_closed && rec_bad.has_corruption, "journal corruption fails closed");
+        std::remove(jpath.c_str());
     }
 }
 
