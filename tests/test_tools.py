@@ -8,7 +8,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 from benchmark import analyze_directory
 from import_mt5 import convert
-from report import render, render_dashboard, summarize
+from report import _summarize_meta_group, render, render_dashboard, summarize
 from verify_run import FIELDS, compare, verify, verify_meta
 
 
@@ -149,6 +149,44 @@ class Tools(unittest.TestCase):
             self.assertNotIn('https://', html_out)
             self.assertNotIn('http://', html_out)
             self.assertIn('Simulated execution only', html_out)
+
+    def test_dashboard_without_native_results(self):
+        for runs in ([], [{'name': 'host', 'platform': 'Windows', 'mode': 'direct',
+                           'events': 7, 'rejected': 0}]):
+            with self.subTest(runs=runs):
+                page = render_dashboard({'runs': runs})
+                self.assertIn('UNAVAILABLE: no native IPC result imported', page)
+                self.assertNotRegex(page, r'https?://')
+                for claim in ('670.4', '151.69', '54.80', '888.6', '875.8', '5,000 pings',
+                              '500 pings', '17.12', '106.34', '~35 ns', '~200 ms',
+                              '0 Post-Halt Fills', 'Verified', 'VERIFIED', "'verified'"):
+                    self.assertNotIn(claim, page)
+                payload = json.JSONDecoder().raw_decode(page.split('const APP = ', 1)[1])[0]
+                if runs:
+                    run = payload['summary']['runs'][0]
+                    self.assertIsNone(run['source'])
+                    self.assertIsNone(run['filled'])
+                    self.assertIsNone(run['throughput_ops_per_sec'])
+                    self.assertEqual(run['rejected'], 0)
+
+    def test_dashboard_native_source_and_zero(self):
+        for source in ('synthetic', 'historical'):
+            page = render_dashboard({'runs': [{'name': 'ipc', 'platform': 'QNX',
+                                               'mode': 'native', 'events': 4, 'source': source,
+                                               'submit_latency_us': {'p99': 0}}]})
+            self.assertNotIn('no native IPC result imported', page)
+            self.assertIn(f'"source": "{source}"', page)
+            self.assertIn('"p99": 0', page)
+
+    def test_partial_scheduling_metadata(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'run.json'
+            path.write_text(json.dumps({'summary': {'budget_misses': 0}}), encoding='utf-8')
+            group = _summarize_meta_group([path], 'partial')
+            self.assertIsNone(group['p99_us'])
+            self.assertIsNone(group['throughput'])
+            self.assertIsNone(group['misses']['sd'])
+            self.assertEqual(group['misses']['mean'], 0)
 
     def test_dashboard_redacts_historical_quotes(self):
         summary = {
