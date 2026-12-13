@@ -63,20 +63,37 @@ All outputs stored unmodified in gitignored `results/qnx_verified/` (both `.csv`
   - Crisis direct vs native (`--kill-at-tick 30000 --recover-at-tick 60000`): 100% identical (`FILLED=23,867`, `KILL_SWITCH=30,000`, zero position mutation during active kill switch, clean recovery at tick `60,000`).
   - 200,000-event `repeat=2` native run verified clean position reset across repeats (`FILLED=88,830`).
 
-## 2B. Phase 2C — 5× Interleaved Repeated Priority Benchmark & Run-to-Run Variability (1,000,000 Additional Events)
-To eliminate single-shot bias, Default (`rr:10`) and Elevated (`rr:15`) native IPC were executed **5 times each in interleaved order** (`def_1, rr15_1, ..., def_5, rr15_5`) on 100,000 `US100.cash` ticks under identical 2-worker 80% CPU stress (`--stress-workers 2 --stress-intensity 80 --stress-duration-ms 30000`):
+## 2B. Phase 2D — 4-Way 5× Interleaved Scheduling Matrix (2,000,000 Additional Events)
+To resolve single-run ambiguity and isolate server vs client thread contention, all four scheduling configurations were executed **5 times each in interleaved order** (`def, srv, cli, both` × 5 = 20 runs) on 100,000 `US100.cash` ticks under identical 2-worker 80% CPU stress (`--stress-workers 2 --stress-intensity 80 --stress-duration-ms 30000`, 100% identical `FILLED=44,415` / `REJECTED=55,585` on every run):
 
-| Config (5 Interleaved Reps) | Effective Sched | p50 (µs) mean ± sd | p95 (µs) mean ± sd | p99 (µs) mean ± sd (min..max) | Max (µs) mean ± sd | Misses (>1000 µs) mean ± sd (min..max) | Throughput (ops/s) mean ± sd | Stress Duration (ms) mean ± sd |
+| Config (5 Interleaved Reps) | Effective Sched (Client / Server) | p50 (µs) mean ± sd | p95 (µs) mean ± sd | p99 (µs) mean ± sd (min..max) | Max (µs) mean ± sd | Misses (>1000 µs) mean ± sd | Throughput (ops/s) | Stress Duration (ms) |
 |---|---|---|---|---|---|---|---|---|
-| Default (`rep_def_1..5`) | `rr:10` (`applied=False`) | 11.55 ± 0.27 | 39.69 ± 5.09 | 336.10 ± 362.56 (144.83..982.05) | 7,743.30 ± 1,142.77 | 741.00 ± 150.06 (615..980) | 26,465 ± 3,722 | 3,848 ± 591 (`5.22M` iters) |
-| Elevated (`rep_rr15_1..5`) | `rr:15` (`applied=True`) | 11.85 ± 0.55 | 42.44 ± 5.46 | 631.20 ± 480.22 (166.88..1,265.86) | 18,907.66 ± 15,437.80 | 859.00 ± 197.09 (656..1,110) | 23,349 ± 4,480 | 4,409 ± 810 (`5.87M` iters) |
+| Default (`m4_def_1..5`) | `rr:10` / `rr:10` | 11.81 ± 0.38 | 47.04 ± 6.90 | 693.46 ± 440.13 (190.7..1,069.5) | 8,494 ± 1,515 | 875.8 ± 186.4 (662..1,062) | 22,908 ± 4,428 | 4,495 ± 815 |
+| Server-only (`m4_srv_1..5`) | `rr:10` / `rr:15` | 11.97 ± 0.50 | 46.48 ± 7.23 | 590.89 ± 477.41 (193.1..1,128.6) | 8,204 ± 1,559 | 888.6 ± 171.1 (728..1,087) | 22,754 ± 3,658 | 4,491 ± 733 |
+| Client-only (`m4_cli_1..5`) | `rr:15` / `rr:10` | 11.39 ± 0.34 | 26.40 ± 1.99 | 71.34 ± 18.15 (54.5..102.2) | 3,411 ± 2,837 | 6.0 ± 5.8 (1..16) | 62,187 ± 5,547 | 1,623 ± 152 |
+| Both (`m4_both_1..5`) | `rr:15` / `rr:15` | 11.36 ± 0.41 | 25.68 ± 2.73 | 70.67 ± 16.54 (53.1..95.1) | 1,961 ± 929 | 7.2 ± 8.6 (1..21) | 62,309 ± 6,363 | 1,623 ± 174 |
 
-- **Honest Technical Finding**: While the initial single-shot run showed lower `p99` for `rr:15` (`277.52 µs` vs `1,225.16 µs`), **5 interleaved repetitions reveal substantial run-to-run overlap** with no consistent latency advantage under QEMU TCG. Two root causes explain this: (1) elevating only the server thread (`Native::serve` at `rr:15`) leaves the synchronous client thread (`main` calling `MsgSend`) at default priority `10` contending with the 2 stress workers on reply wakeup; (2) QEMU 11.1.0 software emulation (`-accel tcg`) inside a VMware guest introduces millisecond-scale host scheduling jitter (`max 6–43 ms`) that swamps single-tier priority differences. This reinforces why QEMU TCG must never be used to claim hard-real-time guarantees.
+- **Technical Root Cause**: Elevating only the server thread (`--sched-scope server`) produced no statistically meaningful improvement over default (`888.6` vs `875.8` misses) because the synchronous client thread (`main` calling `MsgSend`) remained at priority `10` contending with the priority-10 stress workers on reply wakeup. Elevating the client thread (`--sched-scope client`) or both (`--sched-scope both`) triggers **QNX Neutrino `MsgSend` priority inheritance**, reducing `p99` ~9.8× (`693.5` → `70.7 µs`), misses >99% (`875.8` → `6.0–7.2`), and increasing throughput ~2.7× (`22.9k` → `62.3k ops/s`), while QEMU TCG still exhibits `1–3 ms` worst-case host-jitter spikes (no hard-RT claim).
 
-## 2C. Optional FR-28 — QNX Kernel Tracing Verification (`tracelogger` / `traceprinter`)
-- **Capture**: `/system/bin/tracelogger -s 1 -f /tmp/tradert/qnx_trace.kev` executed concurrently with stressed `tradert` native IPC (`--sched-policy rr --sched-priority 15 --stress-workers 2 --stress-intensity 80`) on instrumented kernel `procnto-smp-instr` (`QNX 8.0.0`, `TRACE_CPU_NUM:: 2`, `TRACE_CYCLES_PER_SEC:: 3394593808`).
-- **Decoded Output** (`traceprinter -f results/qnx_repeat5/qnx_trace.kev -o results/qnx_repeat5/qnx_trace.txt`, gitignored): `301,199`-byte trace decoded into **`18,273` kernel event lines**, confirming genuine QNX microkernel IPC and scheduler activity (`THREAD`: `8,386`, `THRUNNING`: `3,246`, `READY`: `2,713`, `REPLY`: `2,031`, `RECEIVE`: `1,748`, `SEND`: `1,553`, `INTR`: `1,415`).
-- **FR-29 Assessment (Process Isolation)**: Explicitly **deferred** per Phase 2C guidance to avoid destabilizing the verified single-binary architecture and frozen contracts.
+## 2C. FR-28 — QNX Kernel Trace Analysis (`scripts/analyze_qnx_trace.py`)
+Captured 1-second traces via `/system/bin/tracelogger` on instrumented kernel `procnto-smp-instr` (`TRACE_CPU_NUM:: 2`, `TRACE_CYCLES_PER_SEC:: 3394593808`), decoded via `traceprinter`, and parsed into machine-readable JSON summaries (`results/qnx_p2d/trace_def_summary.json`, `trace_both_summary.json`):
+- **Default stressed (`trace_def`)**: `13,127` events over `1.266s`; `THREADY -> THRUNNING` dispatch delay (`2,308` pairs) `p50=41.5 µs`, `p99=6,317.8 µs`, `max=56,707.2 µs`; `KER_CALL:MSG_SENDV -> KER_EXIT:MSG_SENDV` (`320` pairs) `p99=12,276.2 µs`.
+- **Both-elevated stressed (`trace_both`)**: `16,615` events over `1.265s`; `THREADY -> THRUNNING` (`2,785` pairs) `p50=39.2 µs`, `p99=5,900.3 µs`, `max=21,471.0 µs`; `MSG_SENDV` (`368` pairs) `p99=8,039.0 µs`.
+
+## 2D. FR-29 — Separate-Process QNX Risk Service (`tradert_riskd` + `native-proc`)
+- **Architecture**: Standalone QNX daemon `build/qnx/tradert_riskd` (`name_attach`) + fail-closed `NativeProc` client (`name_open`/`MsgSend`), preserving `direct` and `native` thread modes and frozen v1 CSV contract.
+- **Equivalence**: `python tools/verify_run.py results/qnx_p2d/proc_100k.csv --compare results/qnx_verified/us100_direct.csv --meta results/qnx_p2d/proc_100k.json` -> **PASS (`100,000/100,000` identical events, `FILLED=44,415`, `REJECTED=55,585`)**.
+- **Measured Cross-Process IPC Overhead**: `p50=71.10 µs`, `p95=156.30 µs`, `p99=280.61 µs`, `max=13,090.30 µs`, `misses=31`, `throughput=11,071 ops/s` (higher latency than in-process thread IPC `p50=20.8 µs` in exchange for OS process fault isolation).
+- **Lifecycle & Fail-Closed**: Clean `SIGTERM` shutdown (`tradert_riskd STOPPED final_position=5`); subsequent `native-proc` client invocation failed closed with exit `1` and zero fills (`FR29_FAIL_CLOSED_PASS`).
+- **Updated QNX Binary Checksums**:
+  - `build/qnx/tradert`: `57bc35bcfe43b75b957d0f83dfd283548098618fdeff86fd579804a0c773cdd3`
+  - `build/qnx/engine_test`: `29dc5ab8c7acd1bd579b783f1064faab6812e3aaddfd21be5444adcc9d03e20b`
+  - `build/qnx/tradert_riskd`: `e2134ff34ef75c6fd601dcbdfadf014739207602f77eecbcacad0d06cacdb4ce`
+  - `results/qnx_p2d/proc_100k.csv`: `be4010865d983fbbcb692ce58a49f37d3ab7305c704a3e99a7cedee80076e672`
+
+## 2E. Compliance & Licensing Audit
+- **Git History Quote Audit**: Commit `141c83d` (`4ed2991` on `main`) committed `examples/qnx_dashboard.html` containing `3,311` downsampled raw `US100.cash` bid/ask entries (`26xxxxx`) prior to redaction in `bd34ded` (`0` entries). Shared history was **not** rewritten unilaterally; remediation requires either (a) coordinated `git filter-repo` history rewrite + force-push + GitHub cache purge, or (b) written broker redistribution confirmation.
+- **QNX License Scope**: Local installation uses a non-commercial QNX Everywhere SDP 8.0 license (`%USERPROFILE%\.qnx\license\licenses`, `product-type 12`), which permits local development, evaluation, and non-commercial hackathon demonstration, and prohibits commercial deployment or redistribution of QNX SDK binaries or OS images (none are committed to Git).
 
 ## 3. Person 2 Handoff Package & SHA-256 Checksums
 All private/untracked handoff artifacts are ready locally (gitignored) for out-of-band transfer to Person 2:

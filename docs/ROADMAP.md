@@ -10,8 +10,9 @@
 - **Phase 2B — Parallel Implementation (Done, `a50e0b4`)**:
   - Person 1 (`6f52b64`): `FR-08`, `FR-15`–`FR-21`, `FR-30`, `--meta-out` JSON, QNX SDP 8.0 Build 141 + QSTI Build 50 + QEMU 11.1.0 verification, and 13 QNX 8.0.0 target runs (`1,232,000` audited events).
   - Person 2 (`141c83d`): `tools/verify_run.py` (`FR-32`), `tools/benchmark.py` (`FR-22`–`FR-25`), 13-section offline terminal dashboard (`FR-26`, `FR-27`), `docs/CODELAB.md` (`FR-31`), and `docs/SUBMISSION.md`.
-- **Phase 2C — Technical Integration & Quality Gate (Done, `feat/p2-final-integration`)**: Clean host + QNX rebuild from merged tree, independent audit of all 13 QNX artifacts (`1,232,000` events, 7/7 verdicts PASS), **5× interleaved repeated priority benchmark** (`rr:10` vs `rr:15`, `1,000,000` additional events with full variance reporting), **FR-28 QNX kernel tracing** (`18,273` decoded `tracelogger` events), and public dashboard historical-quote redaction (`--redact-historical-quotes`). `FR-29` (process isolation) deferred to preserve stability.
-- **Remaining (Phase 2D/2E — Person 2 Submission Only)**: Final video recording (<3 min), Devpost submission text/screenshots upload, and final PR merge & CI check.
+- **Phase 2C — Technical Integration & Quality Gate (Done, `bd34ded`)**: Clean host + QNX rebuild, independent audit of 13 QNX artifacts (`1,232,000` events, 7/7 PASS), and public dashboard quote redaction (`--redact-historical-quotes`).
+- **Phase 2D — Advanced QNX Optimization & Reliability (Done, `feat/p2-advanced-qnx`)**: 4-way 5× interleaved scheduling investigation (`--sched-scope server|client|both`, `2,000,000` events proving QNX priority inheritance), FR-28 kernel trace analyzer (`scripts/analyze_qnx_trace.py`), FR-29 separate-process QNX risk service (`tradert_riskd` + fail-closed `native-proc`, 100k equivalence + fail-closed PASS), Git history quote audit, and doc corrections (**32/32 FRs Implemented & Verified**).
+- **Remaining (Phase 2E — Person 2 Submission Only)**: Final video recording (<3 min), Devpost submission upload, and final PR merge & CI check.
 
 ## Phase 2 Competitive Sprint (~6 Additional Development Hours)
 

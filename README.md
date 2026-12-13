@@ -1,17 +1,16 @@
 # TradeRT — Real-Time Order Path Benchmark & Financial Infrastructure Lab for QNX 8.0
 
-**Phase 2C Integrated & QNX 8.0.0 Target Verified (`a50e0b4`) | 31/32 FRs Implemented (`FR-29` Deferred P2) | Simulation Only**
+**Phase 2D Complete & QNX 8.0.0 Verified | 32/32 FRs Implemented & Verified | Simulation Only**
 
-TradeRT replays synthetic and historical market quotes through a deterministic C++17 pre-trade risk engine to benchmark a QNX-native synchronous message-passing order path (`ChannelCreate`/`ConnectAttach`/`MsgSend`/`MsgReceive`/`MsgReply`) against a portable direct control path. It includes bounded CPU stress generation, QNX real-time scheduling experiments, paced/burst/crisis replay, emergency kill-switch & recovery controls, multi-budget SLA analysis, an independent audit verifier, a 13-section standalone offline financial-terminal dashboard, QNX kernel tracing (`tracelogger`), and an English QNX Codelab.
+TradeRT replays synthetic and historical market quotes through a deterministic C++17 pre-trade risk engine to benchmark a QNX-native synchronous message-passing order path (`ChannelCreate`/`ConnectAttach`/`MsgSend`/`MsgReceive`/`MsgReply`) and optional separate-process QNX risk service (`tradert_riskd` via `name_attach`/`name_open`) against a portable direct control path. It includes bounded CPU stress generation, 4-way QNX real-time scheduling experiments (`--sched-scope server|client|both`), paced/burst/crisis replay, emergency kill-switch & recovery controls, multi-budget SLA analysis, an independent audit verifier, a 13-section standalone offline financial-terminal dashboard, QNX kernel trace analysis (`scripts/analyze_qnx_trace.py`), and an English QNX Codelab.
 
 No live brokerage, strategy profitability, AI, databases, cloud backend, exchange matching book, or hard-real-time guarantee from QEMU.
 
 ## Implementation Status
-- **Implemented & Verified on Host + QNX 8.0.0 x86_64 (`FR-01`–`FR-28`, `FR-30`–`FR-32`)**:
-  - C++17 integer risk engine, QNX native IPC (`ChannelCreate`/`ConnectAttach`/`MsgSend`/`MsgReceive`/`MsgReply`), bounded CPU stress (`FR-15`), QNX `SCHED_FIFO`/`SCHED_RR` scheduling (`FR-16`), paced/burst/crisis replay (`FR-17`, `FR-18`, `FR-30`), emergency kill switch & recovery (`FR-19`, `FR-20`), risk profiles (`FR-21`), and `--meta-out` JSON.
-  - Verified on licensed **QNX SDP 8.0 Stable Build 141** (`q++ 12.2.0,gcc_ntox86_64`) and **QNX 8.0.0 x86_64** under QEMU 11.1.0 TCG: `./engine_test` PASS, 13 controlled runs (`1,232,000` audited events, 7/7 verdicts PASS), 5× interleaved priority benchmark (`1,000,000` additional events documenting QEMU TCG variance honestly), and `tracelogger`/`traceprinter` kernel trace (`FR-28`, `18,273` decoded events). See [docs/QNX_EVIDENCE.md](docs/QNX_EVIDENCE.md).
-  - Python stdlib benchmark suite (`tools/benchmark.py`), independent verifier (`tools/verify_run.py`), 13-section offline dashboard (`tools/report.py`, public redacted artifact [examples/qnx_dashboard.html](examples/qnx_dashboard.html)), and English QNX Codelab ([docs/CODELAB.md](docs/CODELAB.md)).
-- **Deferred (Optional P2)**: `FR-29` (separate-process risk service isolation) intentionally omitted to preserve stability.
+- **All 32 FRs Implemented & Verified on Host + QNX 8.0.0 x86_64 (`FR-01`–`FR-32`)**:
+  - Core C++17 integer risk engine, QNX native thread IPC (`native`), separate-process QNX risk service (`tradert_riskd` + fail-closed `native-proc`, `FR-29`), bounded CPU stress (`FR-15`), QNX `SCHED_FIFO`/`SCHED_RR` scheduling with `--sched-scope server|client|both` (`FR-16`), paced/burst/crisis replay (`FR-17`, `FR-18`, `FR-30`), emergency kill switch & recovery (`FR-19`, `FR-20`), risk profiles (`FR-21`), and `--meta-out` JSON.
+  - Verified on licensed **QNX SDP 8.0 Stable Build 141** (`q++ 12.2.0,gcc_ntox86_64`) and **QNX 8.0.0 x86_64** under QEMU 11.1.0 TCG: `./engine_test` PASS, 13 baseline runs (`1,232,000` audited events, 7/7 verdicts PASS), 4-way 5× interleaved priority matrix (`2,000,000` events demonstrating QNX `MsgSend` priority inheritance), FR-29 separate-process equivalence + fail-closed test, and FR-28 `tracelogger` JSON summaries (`scripts/analyze_qnx_trace.py`). See [docs/QNX_EVIDENCE.md](docs/QNX_EVIDENCE.md).
+  - Python stdlib benchmark suite (`tools/benchmark.py`), independent verifier (`tools/verify_run.py`), 13-section offline dashboard (`tools/report.py`, redacted public artifact [examples/qnx_dashboard.html](examples/qnx_dashboard.html)), and English QNX Codelab ([docs/CODELAB.md](docs/CODELAB.md)).
 - **Remaining Before Submission**: Demo video recording (<3 min) and Devpost upload (Person 2, [docs/SUBMISSION.md](docs/SUBMISSION.md)).
 
 ## Quick Start — Portable Host (C++17, CMake, Python 3)
