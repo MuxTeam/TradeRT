@@ -69,3 +69,25 @@ All comparisons use equivalent datasets, builds, hardware/VM config, risk profil
 
 ## 7. QNX Target Handoff Contract
 Person 1 provides Person 2 either (a) SSH/SCP access to the running QNX 8.0 x86_64 target with `tradert`, `engine_test`, and input CSVs, or (b) executes Person 2's reproducible command list on QNX and delivers unmodified `direct.csv`, `native.csv`, `--meta-out` JSON files, `uname -a`, and SHA-256 checksums.
+
+## 8. Phase 4 BlackBox JSON Contracts & Person 2 Handoff (FR-43 – FR-48, Schema `1.0`)
+
+### FlightRecorder Thread-Safety Contract (`include/blackbox.hpp`)
+- `FlightRecorder` is a **single-producer, unsynchronized** circular recorder (`capacity` 8..65536, `post_window <= capacity/2`, zero heap allocations / zero disk I/O on `record()`, measured `~35 ns/event`).
+- All `record()` and `trigger_incident()` calls must run on a single owning thread (or under external mutual exclusion). `snapshot()` and `export_json()` must only be called after recording quiesces.
+
+### Machine-Readable JSON Outputs for Person 2 (`results/person2_handoff/`)
+1. **`blackbox.json`** (`--blackbox-out`): `schema_version`, `application`, `platform`, `mode`, `clock_domain` (`std::chrono::steady_clock_relative_ns`), `thread_safety` (`single_producer_unsynchronized_hot_path`), `budget_us`, `capacity`, `post_window`, `total_recorded`, `stored_events`, `dropped_events`, `incident_triggered`, `frozen`, `trigger_seq`, `trigger_reason`, `events[]`.
+2. **`incident_report.json`** (`blackbox.py diagnose`): `report_type: "blackbox_incident_diagnosis"`, `correlation` (`correlation_mode`, `clock_domains_synchronized: false`, `missing_signals[]`, `aligned_aggregate_metrics`, `uncertainty_notes[]`), `primary_rule_id`, `findings[]` (each with `rule_id`, `category`, `severity`, `confidence`, `summary`, `supporting_evidence`, `limitations[]`, `suggested_remediation`).
+3. **`repro_spec.json`** (`blackbox.py package`): `package_type: "portable_incident_reproduction"`, `reproduction_scope: "SYNTHETIC_FAULT_REPRODUCTION"`, `is_exact_historical_replay: false`, `contains_private_market_data: false`, `workload` (`file`, `events`, `seed`, `sha256`), `fault_schedule`, `cli_args`, `deterministic_expectations`, `reproduction_command`.
+4. **`replay_verification.json`** (`blackbox.py replay`): verifies schema/type/SHA-256 integrity (exit code `2` on tampered/incompatible packages), separates `deterministic_checks` from `nondeterministic_observations`, and preserves `reproduction_scope: "SYNTHETIC_FAULT_REPRODUCTION"` and `is_exact_historical_replay: false`.
+5. **`fix_validation.json`** (`blackbox.py validate-fix`): checks `events_match`, `decisions_match`, `reason_breakdown_match`, `budget_match`, `platform_and_source_match`, `workload_config_match` (limits/stress/burst/kill-switch/replay), `dataset_checksum_match` (`--dataset` / `--dataset-sha256` or embedded `dataset_sha256`), and optional full row-by-row `decision_sequence_match` (`--before-csv` / `--after-csv`); emits `FIX_VALIDATED`, `FIX_REGRESSION`, `FIX_INCONCLUSIVE`, or `INVALID_COMPARISON` with multi-run mean ± stdev and limitations.
+
+### Reproducible Commands for Person 2 (Public-Safe Synthetic & Existing QNX Aggregates)
+```sh
+python scripts/reproduce.py --mode host --out-dir results/evidence_package
+python scripts/blackbox.py diagnose --app-meta results/qnx_p3/pi_fix_1.json --trace-json results/qnx_p3/pi_fix_trace_summary.json --output results/person2_handoff/reports/qnx_priority_inversion_diagnosis.json
+python scripts/blackbox.py validate-fix --before results/qnx_p3/pi_fix_1.json results/qnx_p3/pi_fix_2.json results/qnx_p3/pi_fix_3.json results/qnx_p3/pi_fix_4.json results/qnx_p3/pi_fix_5.json --after results/qnx_p3/pi_inh_1.json results/qnx_p3/pi_inh_2.json results/qnx_p3/pi_inh_3.json results/qnx_p3/pi_inh_4.json results/qnx_p3/pi_inh_5.json --output results/person2_handoff/reports/qnx_pi_fix_validation.json
+python scripts/blackbox.py package --out-dir results/person2_handoff/pkg_timeout --events 200 --seed 42 --fault-type unresponsive --fault-at-tick 5 --fault-delay-ms 120 --ipc-timeout-ms 20
+python scripts/blackbox.py replay results/person2_handoff/pkg_timeout --exe build/host/tradert.exe --out-dir results/person2_handoff/replay_timeout
+```
