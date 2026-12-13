@@ -1,5 +1,6 @@
 #include "transport.hpp"
 #include <stdexcept>
+#include <type_traits>
 #ifdef __QNXNTO__
 #include <cerrno>
 #include <cstdlib>
@@ -8,6 +9,8 @@
 #include <unistd.h>
 #endif
 namespace tradert {
+static_assert(std::is_trivially_copyable<Order>::value, "Order must be trivially copyable for QNX MsgSend/MsgReceive");
+static_assert(std::is_trivially_copyable<Result>::value, "Result must be trivially copyable for QNX MsgReply");
 class Direct final: public Transport {
     Engine engine_;
 public:

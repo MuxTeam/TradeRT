@@ -94,6 +94,17 @@ void suite(bool native) {
     check(r.position == -15, "pos -15");
     r = e->submit(o);
     check(r.reason == Reason::Position && r.fill_price == 0 && r.position == -15, "pos limit -20");
+
+    // Exact boundary tests on a fresh transport: spread==10, qty==10, notional==2,000,000
+    auto b = make_transport(native);
+    r = b->submit(Order{1, 0, 199990, 200000, 10, 1}); // spread=10, qty=10, notional=2,000,000
+    check(r.reason == Reason::Filled && r.fill_price == 200000 && r.position == 10, "exact boundary fill");
+    r = b->submit(Order{2, 1, 199990, 200001, 10, 1}); // spread=11
+    check(r.reason == Reason::Spread && r.fill_price == 0 && r.position == 10, "boundary spread 11");
+    r = b->submit(Order{3, 2, 199991, 200001, 10, 1}); // spread=10, notional=2,000,010
+    check(r.reason == Reason::Notional && r.fill_price == 0 && r.position == 10, "boundary notional +10");
+    r = b->submit(Order{4, 3, max_price - 5, max_price, 10, 1}); // max_price * 10 = 10^10, no int64 overflow
+    check(r.reason == Reason::Notional && r.fill_price == 0 && r.position == 10, "max_price no overflow");
 }
 
 int main() {
