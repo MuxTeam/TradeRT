@@ -32,6 +32,33 @@ def sha256_file(path):
     return h.hexdigest()
 
 
+def risk_metrics(reasons):
+    processed = sum(reasons.values())
+    filled = reasons.get('FILLED', 0)
+    rejected = processed - filled
+    return {
+        'fill_rate': filled / processed if processed else None,
+        'rejection_rate': rejected / processed if processed else None,
+        'rejection_reasons': {
+            reason: {'count': count, 'share': count / rejected if rejected else None}
+            for reason, count in reasons.items() if reason != 'FILLED'
+        },
+    }
+
+
+def position_history(rows):
+    """Keep both endpoints and each bucket's extrema in audit order."""
+    if not rows:
+        return []
+    indices = {0, len(rows) - 1}
+    step = math.ceil(len(rows) / 300)
+    for start in range(0, len(rows), step):
+        bucket = range(start, min(start + step, len(rows)))
+        for extreme in (min, max):
+            indices.add(extreme(bucket, key=lambda i: int(rows[i]['position'])))
+    return [[int(rows[i]['order_id']), int(rows[i]['position'])] for i in sorted(indices)]
+
+
 def analyze_run(csv_path, meta_path=None, budgets_us=None):
     budgets_us = budgets_us or DEFAULT_BUDGETS_US
     rows = verify_run.load(csv_path)
@@ -119,6 +146,8 @@ def analyze_run(csv_path, meta_path=None, budgets_us=None):
         'filled': reasons['FILLED'],
         'rejected': n - reasons['FILLED'],
         'reasons': dict(reasons),
+        **risk_metrics(reasons),
+        'position_history': position_history(rows),
         'limits': limits_info,
         'scheduling': sched,
         'stress': stress,

@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
-from benchmark import analyze_directory
+from benchmark import analyze_directory, analyze_run, position_history, risk_metrics
 from import_mt5 import convert
 from report import _summarize_meta_group, render, render_dashboard, summarize
 from verify_run import FIELDS, compare, verify, verify_meta
@@ -149,6 +149,55 @@ class Tools(unittest.TestCase):
             self.assertNotIn('https://', html_out)
             self.assertNotIn('http://', html_out)
             self.assertIn('Simulated execution only', html_out)
+
+    def test_risk_rates_and_charts_from_audit(self):
+        rows = [_make_row(),
+                _make_row(2, 1, qty=11, result='QUANTITY', fill=0),
+                _make_row(3, 2, ask=10020, result='SPREAD', fill=0),
+                _make_row(4, 3, qty=12, result='QUANTITY', fill=0),
+                _make_row(5, 4, side='SELL', qty=8, fill=10000, pos=-3)]
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'audit.csv'
+            with path.open('w', newline='', encoding='utf-8') as stream:
+                writer = csv.DictWriter(stream, fieldnames=FIELDS)
+                writer.writeheader()
+                writer.writerows(rows)
+            run = analyze_run(path)
+        self.assertEqual(run['fill_rate'], 0.4)
+        self.assertEqual(run['rejection_rate'], 0.6)
+        self.assertEqual(run['reasons'], {'FILLED': 2, 'QUANTITY': 2, 'SPREAD': 1})
+        breakdown = run['rejection_reasons']
+        self.assertEqual(breakdown, {'QUANTITY': {'count': 2, 'share': 2/3},
+                                     'SPREAD': {'count': 1, 'share': 1/3}})
+        self.assertAlmostEqual(sum(v['share'] for v in breakdown.values()), 1)
+        self.assertEqual(run['position_history'], [[1, 5], [2, 5], [3, 5], [4, 5], [5, -3]])
+        page = render_dashboard({'runs': [run]})
+        panel = page.split('<h3>Risk Analysis</h3>')[1].split('</section>')[0]
+        self.assertEqual(panel.count('<svg '), 3)
+        for label in ('Filled 40.00%', 'Rejected 60.00%', 'QUANTITY', '2 · 66.67%',
+                      'SPREAD', '1 · 33.33%', 'Position history', '<polyline', '>-3</text>'):
+            self.assertIn(label, panel)
+        self.assertNotIn('UNAVAILABLE', panel)
+        self.assertNotRegex(page, r'https?://')
+
+    def test_empty_risk_and_no_rejections(self):
+        self.assertEqual(risk_metrics({}), {'fill_rate': None, 'rejection_rate': None,
+                                            'rejection_reasons': {}})
+        self.assertEqual(risk_metrics({'FILLED': 3}), {'fill_rate': 1, 'rejection_rate': 0,
+                                                       'rejection_reasons': {}})
+        panel = render_dashboard({}).split('<h3>Risk Analysis</h3>')[1].split('</section>')[0]
+        for reason in ('no outcome rates', 'no rejection distribution', 'no audit positions'):
+            self.assertIn('UNAVAILABLE: ' + reason, panel)
+        self.assertNotIn('<svg', panel)
+
+    def test_position_sampling_preserves_extrema_and_endpoints(self):
+        rows = [{'order_id': i, 'position': 0} for i in range(1, 1001)]
+        rows[5]['position'], rows[6]['position'] = 12, -7
+        history = position_history(rows)
+        self.assertEqual((history[0], history[-1]), ([1, 0], [1000, 0]))
+        self.assertIn([6, 12], history)
+        self.assertIn([7, -7], history)
+        self.assertLess(len(history), len(rows))
 
     def test_dashboard_without_native_results(self):
         for runs in ([], [{'name': 'host', 'platform': 'Windows', 'mode': 'direct',

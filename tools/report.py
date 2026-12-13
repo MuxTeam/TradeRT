@@ -209,7 +209,7 @@ def collect_blackbox_evidence(results_root):
 def _sanitize_summary_for_js(summary, redact_historical):
     runs_out = []
     for r in summary.get('runs') or []:
-        pts = r.get('timeline') or []
+        pts = [p for p in r.get('timeline') or [] if p.get('bid') is not None and p.get('ask') is not None]
         is_hist = r.get('source') == 'historical'
         redacted = bool(redact_historical and is_hist)
         out_pts = []
@@ -258,6 +258,86 @@ def _safe_json_for_script(obj):
     # Prevent </script> injection and strip any accidental http(s):// strings to guarantee offline invariant
     raw = json.dumps(obj, ensure_ascii=False).replace('</', '<\\/')
     return raw.replace('https://', '').replace('http://', '')
+
+
+def _risk_svg(label, height, content):
+    return (f'<svg viewBox="0 0 600 {height}" role="img" aria-label="{label}" '
+            f'fill="currentColor" font-size="15">{content}</svg>')
+
+
+def _outcome_chart(run):
+    fill, reject = run.get('fill_rate'), run.get('rejection_rate')
+    if fill is None and reject is None and run.get('events'):
+        if run.get('filled') is not None and run.get('rejected') is not None:
+            fill = run['filled'] / run['events']
+            reject = run['rejected'] / run['events']
+    if (fill is None or reject is None or not 0 <= fill <= 1 or not 0 <= reject <= 1
+            or not math.isclose(fill + reject, 1)):
+        return '<div class="warnbox">UNAVAILABLE: no outcome rates</div>'
+    split = 600 * fill
+    filled = f" · {run['filled']:,}" if run.get('filled') is not None else ''
+    rejected = f" · {run['rejected']:,}" if run.get('rejected') is not None else ''
+    return _risk_svg('Fill vs rejection', 62, (
+        f'<text y="19">Filled {fill:.2%}{filled}</text>'
+        f'<text x="600" y="19" text-anchor="end">Rejected {reject:.2%}{rejected}</text>'
+        f'<rect y="31" width="{split:.4f}" height="22" fill="#10b981"/>'
+        f'<rect x="{split:.4f}" y="31" width="{600 - split:.4f}" height="22" fill="#fb7185"/>'
+    ))
+
+
+def _reason_chart(run):
+    reasons = run.get('rejection_reasons')
+    if reasons is None and run.get('rejected'):
+        reasons = {key: {'count': n, 'share': n / run['rejected']}
+                   for key, n in (run.get('reasons') or {}).items() if key != 'FILLED'}
+    if not reasons or any(v.get('share') is None or v.get('count') is None for v in reasons.values()):
+        return '<div class="warnbox">UNAVAILABLE: no rejection distribution</div>'
+    bars = []
+    for i, (reason, item) in enumerate(sorted(reasons.items(), key=lambda pair: -pair[1]['count'])):
+        share = item['share']
+        bars.append(
+            f'<g transform="translate(0 {i * 34})"><text y="22">{html.escape(reason)}</text>'
+            f'<rect x="145" y="7" width="{285 * share:.4f}" height="18" fill="#fb7185"/>'
+            f'<text x="600" y="22" text-anchor="end">{item["count"]:,} · {share:.2%}</text></g>'
+        )
+    return _risk_svg('Share of rejections by reason', 34 * len(bars), ''.join(bars))
+
+
+def _position_chart(run):
+    history = run.get('position_history')
+    if history is None:
+        history = [(p.get('order_id'), p.get('position')) for p in run.get('timeline') or []]
+    if not history or any(order is None or pos is None for order, pos in history):
+        return '<div class="warnbox">UNAVAILABLE: no audit positions</div>'
+    first, last = history[0][0], history[-1][0]
+    low = min(0, min(pos for _, pos in history))
+    high = max(0, max(pos for _, pos in history))
+
+    def y(pos):
+        return 20 + 116 * (high - pos) / (high - low) if high != low else 78
+
+    points = ' '.join(f'{55 + 535 * (order - first) / max(1, last - first):.2f},{y(pos):.2f}'
+                      for order, pos in history)
+    labels = ''.join(f'<text x="48" y="{y(pos)+5:.2f}" text-anchor="end">{pos}</text>'
+                     for pos in sorted({low, high}))
+    end_x = 590 if last != first else 55
+    return _risk_svg('Position history by order ID', 175, (
+        f'{labels}<path d="M55 {y(0):.2f} H590" stroke="#94a3b8" stroke-dasharray="4 4"/>'
+        f'<polyline points="{points}" fill="none" stroke="#22d3ee" stroke-width="2"/>'
+        f'<circle cx="{end_x}" cy="{y(history[-1][1]):.2f}" r="4" fill="#22d3ee"/>'
+        f'<text x="55" y="167">Order ID {first} – {last} · {len(history)} audit samples</text>'
+    ))
+
+
+def _risk_panel(runs):
+    panels = []
+    for run in runs or [{}]:
+        name = html.escape(run.get('name') or 'UNAVAILABLE')
+        panels.append(f'<article class="kpi"><h4>{name}</h4>'
+                      f'<small>Fill vs rejection</small>{_outcome_chart(run)}'
+                      f'<small>Rejection reasons · share of rejects</small>{_reason_chart(run)}'
+                      f'<small>Position history</small>{_position_chart(run)}</article>')
+    return '<h3>Risk Analysis</h3><div class="risk-grid">' + ''.join(panels) + '</div>'
 
 
 def render_dashboard(summary, redact_historical=False, blackbox_evidence=None):
@@ -338,6 +418,9 @@ summary{{cursor:pointer;font-weight:600;font-size:13px;color:#cbd5e1}}
 .okbox{{background:#0a2a20;border:1px solid var(--ok);color:#a7f3d0;padding:8px 10px;border-radius:6px;font-size:12.5px;margin-top:8px}}
 .warnbox{{background:#2c1e08;border:1px solid var(--warn);color:#fde68a;padding:8px 10px;border-radius:6px;font-size:12.5px;margin-top:8px}}
 svg{{width:100%;height:auto;display:block}}
+.risk-grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:14px}}
+.risk-grid h4{{margin:0 0 12px;overflow-wrap:anywhere}}
+.risk-grid svg,.risk-grid .warnbox{{margin:6px 0 16px}}
 .mobile-toggle{{display:none;position:fixed;bottom:14px;right:14px;z-index:50;padding:8px 12px}}
 @media(max-width:860px){{
   body{{display:block}}
@@ -390,7 +473,9 @@ svg{{width:100%;height:auto;display:block}}
 
   <section id="sec-1"><h2><span><span class="sec-num">01</span>Executive Overview</span><span class="badge b-ok" id="exec-badge">RUN SUMMARY</span></h2><div id="c-exec"></div></section>
   <section id="sec-2"><h2><span><span class="sec-num">02</span>BlackBox Incident Center</span><span class="badge b-qnx">FLAGSHIP WORKFLOW</span></h2><div id="c-inc"></div></section>
-  <section id="sec-3"><h2><span><span class="sec-num">03</span>IPC Performance</span><span class="badge b-qnx">DIRECT vs NATIVE vs ISOLATED</span></h2><div id="c-ipc"></div></section>
+  <section id="sec-3"><h2><span><span class="sec-num">03</span>IPC Performance</span><span class="badge b-qnx">DIRECT vs NATIVE vs ISOLATED</span></h2><div id="c-ipc"></div>
+    {_risk_panel((summary or {}).get('runs'))}
+  </section>
   <section id="sec-4"><h2><span><span class="sec-num">04</span>Scheduling &amp; Priority Inheritance</span><span class="badge b-qnx">SCHEDULING</span></h2><div id="c-pi"></div></section>
   <section id="sec-5"><h2><span><span class="sec-num">05</span>Chaos Engineering Lab</span><span class="badge b-demo">INTERACTIVE DEMO</span></h2><div id="c-chaos"></div></section>
   <section id="sec-6"><h2><span><span class="sec-num">06</span>Watchdog &amp; Safe-State Timeline</span><span class="badge b-qnx">QNX PULSE/TIMER + LATCH</span></h2><div id="c-wd"></div></section>
@@ -563,8 +648,6 @@ renderIncidentCenter();
     <td>${{esc(r.mode)}}</td><td>${{esc(r.source)}}</td><td>${{metric(r.events)}}</td>
     <td>${{metric(r.submit_latency_us.p50,'',2)}}</td><td>${{metric(r.submit_latency_us.p99,'',2)}}</td>
     <td>${{metric(r.submit_latency_us.max,'',2)}}</td><td>${{metric(r.throughput_ops_per_sec)}}</td></tr>`).join('');
-  const risk = runs.map(r => `<p>${{esc(r.name)}} · Filled: ${{metric(r.filled)}} · Rejected: ${{metric(r.rejected)}}
-    · Reasons: ${{Object.entries(r.reasons || {{}}).map(([k,v]) => esc(k)+' '+metric(v)).join(', ') || 'UNAVAILABLE'}}</p>`).join('');
   const sm = proc?.summary;
   const procNote = sm ? `<p>Separate process · ${{metric(sm.events,' events')}} · ${{metric(sm.filled,' fills')}}
     · p50 ${{micros(proc.submit_latency_ns?.p50)}} · p99 ${{micros(proc.submit_latency_ns?.p99)}}
@@ -582,7 +665,6 @@ renderIncidentCenter();
     ${{barHtml(bars, 'µs')}}
     ${{procNote}}
     <div class="scroll-x"><table><thead><tr><th>Run</th><th>Platform</th><th>Mode</th><th>Source</th><th>Events</th><th>p50 (µs)</th><th>p99 (µs)</th><th>Max (µs)</th><th>Throughput (ops/s)</th></tr></thead><tbody>${{rows || '<tr><td colspan="9" class="muted">UNAVAILABLE: no benchmark runs</td></tr>'}}</tbody></table></div>
-    <h3>Risk Analysis</h3>${{risk || unavailable('no risk decisions')}}
     ${{tlHtml}}`;
   if (tlRuns.length) {{
     const byName = Object.fromEntries(tlRuns.map(r => [r.name, r]));
