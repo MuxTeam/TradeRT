@@ -17,6 +17,16 @@ void Engine::restore_position(std::int64_t pos) {
     position_ = pos;
 }
 
+void Engine::seed_committed_id(std::int64_t order_id) {
+    if (dedup_window_ == 0 || order_id <= 0) return;
+    if (dedup_set_.count(order_id) > 0) return;
+    std::int64_t old = dedup_ring_[dedup_cursor_];
+    if (old > 0) dedup_set_.erase(old);
+    dedup_ring_[dedup_cursor_] = order_id;
+    dedup_set_.insert(order_id);
+    dedup_cursor_ = (dedup_cursor_ + 1) % dedup_window_;
+}
+
 Result Engine::process(const Order& o) {
     auto reject = [&](Reason r) { return Result{r, 0, position_}; };
     if (o.id <= 0 || o.ts_ms < 0 || (o.side != 1 && o.side != -1) ||
@@ -32,13 +42,7 @@ Result Engine::process(const Order& o) {
     auto next = position_ + o.side * o.qty;
     if (next > limits_.max_position || next < -limits_.max_position) return reject(Reason::Position);
     position_ = next;
-    if (dedup_window_ > 0) {
-        std::int64_t old = dedup_ring_[dedup_cursor_];
-        if (old > 0) dedup_set_.erase(old);
-        dedup_ring_[dedup_cursor_] = o.id;
-        dedup_set_.insert(o.id);
-        dedup_cursor_ = (dedup_cursor_ + 1) % dedup_window_;
-    }
+    if (dedup_window_ > 0) seed_committed_id(o.id);
     return {Reason::Filled, price, position_};
 }
 

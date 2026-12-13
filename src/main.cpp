@@ -121,7 +121,8 @@ int main(int argc, char** argv) {
         std::int64_t fault_delay_ms = 50;
         std::string fault_out;
         std::string journal_path;
-        bool set_ftype = false, set_fat = false, set_fdelay = false, set_fout = false, set_journal = false;
+        std::int64_t reconcile_pos = 0;
+        bool set_ftype = false, set_fat = false, set_fdelay = false, set_fout = false, set_journal = false, set_latch = false, set_reconcile = false;
 
         std::string replay_mode = "fast";
         double replay_speed = 1.0;
@@ -177,6 +178,8 @@ int main(int argc, char** argv) {
                 else if (key == "--fault-delay-ms") { dup(set_fdelay); fault_delay_ms = parse_int(val); }
                 else if (key == "--fault-out") { dup(set_fout); fault_out = val; }
                 else if (key == "--journal") { dup(set_journal); journal_path = val; }
+                else if (key == "--latch-file") { dup(set_latch); sched_cfg.latch_file = val; }
+                else if (key == "--reconcile-pos") { dup(set_reconcile); reconcile_pos = parse_int(val); }
                 else if (key == "--replay-mode") { dup(set_rmode); replay_mode = val; }
                 else if (key == "--replay-speed") { dup(set_rspeed); replay_speed = parse_double(val); }
                 else if (key == "--burst-rate") { dup(set_brate); burst_rate = parse_int(val); }
@@ -264,13 +267,39 @@ int main(int argc, char** argv) {
         if (measure_queue) queue_delays.reserve(ticks.size() * static_cast<size_t>(repeat));
         std::vector<KillTransition> transitions;
 
+        // FR-38: Startup journal validation & verified state restoration BEFORE accepting any orders
         std::unique_ptr<StateJournal> journal;
-        if (set_journal) journal = std::make_unique<StateJournal>(journal_path);
+        if (set_journal) {
+            std::ifstream probe(journal_path);
+            bool has_existing = probe.good() && probe.peek() != std::ifstream::traits_type::eof();
+            probe.close();
+            if (has_existing) {
+                auto rec = StateJournal::recover(journal_path);
+                if (rec.has_corruption) {
+                    throw std::runtime_error("Fail-closed: corrupt journal cannot be restored: " + rec.detail);
+                }
+                if (rec.fail_closed) {
+                    if (!set_reconcile) {
+                        throw std::runtime_error("Fail-closed: uncertain/unresolved journal state (" + rec.detail + "); pass --reconcile-pos N after external verification");
+                    }
+                    journal = std::make_unique<StateJournal>(journal_path);
+                    journal->append_reconciled(reconcile_pos, "explicit_operator_reconcile");
+                    sched_cfg.initial_position = reconcile_pos;
+                } else {
+                    sched_cfg.initial_position = rec.recovered_position;
+                    sched_cfg.initial_committed_ids.assign(rec.committed_ids.begin(), rec.committed_ids.end());
+                    journal = std::make_unique<StateJournal>(journal_path);
+                }
+            } else {
+                journal = std::make_unique<StateJournal>(journal_path);
+            }
+        }
 
         bool fault_triggered = false;
         std::int64_t fault_detect_ms = -1;
-        std::int64_t fault_pos_before = 0;
-        std::int64_t fault_pos_after = 0;
+        std::int64_t fault_pos_before = sched_cfg.initial_position;
+        std::int64_t fault_pos_after = sched_cfg.initial_position;
+        bool fault_pos_unknown = false;
         size_t fault_affected = 0;
         std::string fault_outcome = "NONE";
         bool fault_halted = false;
@@ -347,6 +376,7 @@ int main(int argc, char** argv) {
                     queue_delays.push_back(qd > 0 ? qd : 0);
                 }
 
+                if (journal) journal->append_intent(o.id, o.side, o.qty);
                 const auto start = std::chrono::steady_clock::now();
                 auto out_res = transport->submit_checked(o);
                 const auto stop = std::chrono::steady_clock::now();
@@ -357,6 +387,7 @@ int main(int argc, char** argv) {
                     fault_detect_ms = ns / 1000000;
                     fault_outcome = outcome_class_name(out_res.outcome);
                     fault_affected = ticks.size() - i;
+                    fault_pos_unknown = (out_res.outcome == OutcomeClass::UnknownOutcome);
                     fault_pos_after = fault_pos_before;
                     fault_halted = true;
                     break;
@@ -367,8 +398,12 @@ int main(int argc, char** argv) {
                     fault_affected = 1;
                     fault_pos_after = out_res.result.position;
                 }
-                if (journal && out_res.result.reason == Reason::Filled) {
-                    journal->append_commit(o.id, o.side, o.qty, out_res.result.fill_price, out_res.result.position);
+                if (journal) {
+                    if (out_res.result.reason == Reason::Filled) {
+                        journal->append_commit(o.id, o.side, o.qty, out_res.result.fill_price, out_res.result.position);
+                    } else {
+                        journal->append_reject(o.id, reason_name(out_res.result.reason));
+                    }
                 }
                 events.push_back({o, out_res.result, ns, run});
             }
@@ -525,8 +560,9 @@ int main(int argc, char** argv) {
                << "  \"detection_latency_ms\": " << fault_detect_ms << ",\n"
                << "  \"affected_requests\": " << fault_affected << ",\n"
                << "  \"position_before\": " << fault_pos_before << ",\n"
-               << "  \"position_after\": " << fault_pos_after << ",\n"
-               << "  \"position_preserved\": " << (fault_pos_before == fault_pos_after ? "true" : "false") << ",\n"
+               << "  \"position_after\": " << (fault_pos_unknown ? std::string("null") : std::to_string(fault_pos_after)) << ",\n"
+               << "  \"position_state\": \"" << (fault_pos_unknown ? "UNKNOWN_SERVER_STATE" : "VERIFIED") << "\",\n"
+               << "  \"position_preserved\": " << ((!fault_pos_unknown && fault_pos_before == fault_pos_after) ? "true" : "false") << ",\n"
                << "  \"outcome_classification\": \"" << json_escape(fault_outcome) << "\",\n"
                << "  \"halted_fail_closed\": " << (fault_halted ? "true" : "false") << "\n"
                << "}\n";

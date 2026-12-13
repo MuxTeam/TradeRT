@@ -1,6 +1,6 @@
 #pragma once
+#include <cstdio>
 #include <cstdint>
-#include <fstream>
 #include <string>
 #include <unordered_set>
 
@@ -13,6 +13,7 @@ struct JournalRecovery {
     bool has_corruption = false;
     std::int64_t recovered_position = 0;
     std::int64_t last_order_id = 0;
+    std::int64_t pending_intent_id = 0;
     size_t committed_entries = 0;
     std::unordered_set<std::int64_t> committed_ids;
     std::string detail;
@@ -20,10 +21,18 @@ struct JournalRecovery {
 
 class StateJournal {
     std::string path_;
-    std::ofstream out_;
+    FILE* fp_ = nullptr;
+    void write_synced_record(const std::string& payload);
 public:
     explicit StateJournal(const std::string& path);
+    ~StateJournal();
+    StateJournal(const StateJournal&) = delete;
+    StateJournal& operator=(const StateJournal&) = delete;
+
+    // Write-ahead intent persisted and synced BEFORE order submission
+    void append_intent(std::int64_t order_id, int side, std::int64_t qty);
     void append_commit(std::int64_t order_id, int side, std::int64_t qty, std::int64_t fill_price, std::int64_t new_pos);
+    void append_reject(std::int64_t order_id, const std::string& reason);
     void append_uncertain(std::int64_t order_id);
     void append_reconciled(std::int64_t reconciled_pos, const std::string& note);
     void flush();

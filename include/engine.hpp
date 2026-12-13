@@ -37,6 +37,7 @@ public:
     bool kill_switch_active() const noexcept { return kill_switch_active_; }
     std::int64_t position() const noexcept { return position_; }
     void restore_position(std::int64_t pos);
+    void seed_committed_id(std::int64_t order_id);
 };
 
 const char* reason_name(Reason r);

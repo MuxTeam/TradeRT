@@ -5,6 +5,7 @@
 // FR-34: Independent QNX Native Watchdog using ChannelCreate, SIGEV_PULSE_INIT,
 // timer_create(CLOCK_MONOTONIC), MsgReceivePulse, and TimerTimeout + MsgSend heartbeat.
 #include "transport.hpp"
+#include "watchdog_latch.hpp"
 #include <cerrno>
 #include <chrono>
 #include <cstring>
@@ -46,6 +47,7 @@ int main(int argc, char** argv) {
         int max_misses = 2;
         std::int64_t duration_ms = 5000;
         std::string out_json;
+        std::string latch_file;
 
         for (int i = 1; i < argc; ++i) {
             std::string arg = argv[i];
@@ -61,6 +63,7 @@ int main(int argc, char** argv) {
             else if (key == "--max-misses") max_misses = static_cast<int>(parse_int(val));
             else if (key == "--duration-ms") duration_ms = parse_int(val);
             else if (key == "--out") out_json = val;
+            else if (key == "--latch-file") latch_file = val;
             else throw std::runtime_error("Unknown option: " + key);
         }
         if (interval_ms < 10 || interval_ms > 10000 || timeout_ms < 5 || timeout_ms > 10000 || max_misses < 1 || max_misses > 20 || duration_ms < 50 || duration_ms > 60000)
@@ -154,7 +157,18 @@ int main(int argc, char** argv) {
                 if (consecutive_misses >= max_misses) {
                     state = "HALTED_SAFE";
                     fault_detected_ms = now_ms();
-                    events.push_back({fault_detected_ms, state, detail + "; transitioned to safe halted state", rtt_us});
+                    // Genuine enforcement: engage durable safety latch + attempt active KillSwitchOn IPC
+                    if (!latch_file.empty()) {
+                        WatchdogLatch::engage(latch_file, "watchdog_halt_" + std::to_string(fault_detected_ms) + "ms");
+                    }
+                    if (svc_coid >= 0) {
+                        IpcRequest ks{IpcCmd::KillSwitchOn, Order{}};
+                        Result krep{};
+                        uint64_t tns = static_cast<uint64_t>(timeout_ms) * 1000000ULL;
+                        TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_SEND | _NTO_TIMEOUT_REPLY, nullptr, &tns, nullptr);
+                        MsgSend(svc_coid, &ks, sizeof(ks), &krep, sizeof(krep));
+                    }
+                    events.push_back({fault_detected_ms, state, detail + "; enforced HALTED_SAFE latch", rtt_us});
                 } else {
                     state = "DEGRADED";
                     events.push_back({now_ms(), state, detail, rtt_us});
