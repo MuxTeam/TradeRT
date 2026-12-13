@@ -1,43 +1,85 @@
 #pragma once
 #include "engine.hpp"
+#include <cstdint>
 #include <memory>
 #include <string>
 
 namespace tradert {
 
 constexpr int max_safe_sched_priority = 31; // Starvation safeguard below critical QNX system threads
+constexpr std::int64_t max_ipc_timeout_ms = 30000;
 
 enum class SchedPolicy { Default, Fifo, Rr };
 enum class SchedScope { Server, Client, Both };
 
 struct SchedConfig {
     SchedPolicy policy = SchedPolicy::Default;
-    int priority = -1; // -1 = system default
+    int priority = -1;               // -1 = system default
     SchedScope scope = SchedScope::Server;
+    bool fixed_priority = false;     // FR-36: opt-in _NTO_CHF_FIXED_PRIORITY (disables QNX priority inheritance)
+    std::int64_t ipc_timeout_ms = 0; // FR-35: 0 = disabled; 1..30000 bounded TimerTimeout
+    size_t dedup_window = 0;         // FR-37: 0 = disabled; bounded duplicate order_id detection
 };
 
 struct SchedReport {
     std::string requested_policy = "default";
     int requested_priority = -1;
     std::string scope = "server";
+    bool fixed_priority = false;
     std::string effective_policy = "default";
     int effective_priority = -1;
     bool applied = false;
     std::string client_effective_policy = "default";
     int client_effective_priority = -1;
     bool client_applied = false;
+    int observed_server_prio_min = -1;
+    int observed_server_prio_max = -1;
     std::string note;
 };
 
-// Shared trivially-copyable IPC wire layout for thread-native and process-isolated QNX risk service.
-enum class IpcCmd : int { Order = 0, KillSwitchOn = 1, KillSwitchOff = 2, Shutdown = 3 };
+enum class OutcomeClass {
+    ConfirmedExecution,
+    ConfirmedRejection,
+    UnknownOutcome,
+    ServiceUnavailable
+};
+
+const char* outcome_class_name(OutcomeClass c);
+
+struct SubmitOutcome {
+    Result result{Reason::Invalid, 0, 0};
+    OutcomeClass outcome = OutcomeClass::ServiceUnavailable;
+    std::string detail;
+};
+
+// Shared trivially-copyable IPC wire layout for thread-native, process-isolated, and watchdog QNX IPC.
+enum class IpcCmd : int {
+    Order = 0,
+    KillSwitchOn = 1,
+    KillSwitchOff = 2,
+    Shutdown = 3,
+    Heartbeat = 4,
+    InjectDelay = 5, // order.ts_ms = delay_ms (bounded 0..5000)
+    InjectHang = 6   // order.ts_ms = hang_ms (bounded 0..10000)
+};
 struct IpcRequest { IpcCmd cmd; Order order; };
 
 class Transport {
 public:
     virtual ~Transport() = default;
     virtual Result submit(const Order&) = 0;
+    virtual SubmitOutcome submit_checked(const Order& o) {
+        auto r = submit(o);
+        return SubmitOutcome{
+            r,
+            r.reason == Reason::Filled ? OutcomeClass::ConfirmedExecution : OutcomeClass::ConfirmedRejection,
+            ""
+        };
+    }
     virtual void set_kill_switch(bool active) = 0;
+    virtual void inject_delay_ms(std::int64_t delay_ms) { (void)delay_ms; }
+    virtual void inject_hang_ms(std::int64_t hang_ms) { (void)hang_ms; }
+    virtual bool uncertain_halted() const noexcept { return false; }
     virtual SchedReport sched_report() const = 0;
 };
 
