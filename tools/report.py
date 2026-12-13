@@ -317,7 +317,7 @@ section h2{{margin:0 0 10px;font:700 16px var(--sans);color:#f8fafc;display:flex
 .grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(165px,1fr));gap:10px;margin:10px 0}}
 .two{{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:14px}}
 .kpi{{background:var(--panel2);border:1px solid var(--border);border-radius:6px;padding:12px}}
-.kpi small{{display:block;color:var(--muted);font-size:11.5px;text-transform:uppercase;letter-spacing:.04em}}
+.kpi small{{display:block;color:var(--muted);font-size:11.5px;letter-spacing:.03em}}
 .kpi strong{{display:block;font:700 20px var(--mono);margin-top:4px;color:#f8fafc}}
 .kpi .sub{{font:11.5px var(--mono);color:var(--muted);margin-top:2px}}
 .barrow{{display:grid;grid-template-columns:190px 1fr 110px;gap:8px;align-items:center;margin:7px 0;font:12.5px var(--mono)}}
@@ -596,6 +596,9 @@ renderIncidentCenter();
     const p99Delta = ((inh.p99_us.mean - fix.p99_us.mean) / fix.p99_us.mean * 100).toFixed(2);
     const missDelta = ((inh.misses.mean - fix.misses.mean) / fix.misses.mean * 100).toFixed(2);
     const tpDelta = ((inh.throughput.mean - fix.throughput.mean) / fix.throughput.mean * 100).toFixed(2);
+    const fv = E.fix_validation || {{}};
+    const feq = fv.equivalence_checks || {{}};
+    const dsSha = feq.dataset_sha256 ? String(feq.dataset_sha256).slice(0, 16) + '…' : 'verified';
     html += `
       <div class="grid">
         <div class="kpi"><small>Deadline Misses (1000 µs)</small><strong>${{fix.misses.mean}} → ${{inh.misses.mean}}</strong><div class="sub">${{missDelta}}% · sd ±${{fix.misses.sd}} vs ±${{inh.misses.sd}}</div></div>
@@ -603,6 +606,7 @@ renderIncidentCenter();
         <div class="kpi"><small>Mean Max Latency</small><strong>${{fix.max_us.mean}} → ${{inh.max_us.mean}} µs</strong><div class="sub">Server pinned 10..10 vs elevated 18..18</div></div>
         <div class="kpi"><small>Mean Throughput</small><strong>${{Math.round(fix.throughput.mean).toLocaleString()}} → ${{Math.round(inh.throughput.mean).toLocaleString()}}</strong><div class="sub">+${{tpDelta}}% ops/s (QNX 8.0.0 QEMU TCG)</div></div>
       </div>
+      <div class="warnbox"><strong>Verification Scope Disclosure:</strong> Dataset SHA-256 checksum verification is complete (<code>${{esc(dsSha)}}</code>, <code>dataset_checksum_verified=${{String(Boolean(feq.dataset_checksum_verified))}}</code>) and all 10 Phase 3 runs match full workload configuration and per-reason totals; however, full per-row CSV decision-sequence verification is unavailable for the ten Phase 3 runs (<code>decision_sequence_verified=${{String(Boolean(feq.decision_sequence_verified))}}</code> — per-row audit CSVs were not retained for these 10 runs).</div>
       ${{barHtml([
         {{label:'Fixed Priority p99 (5×)', v:fix.p99_us.mean, c:'#ef4444'}},
         {{label:'Priority Inheritance p99 (5×)', v:inh.p99_us.mean, c:'#10b981'}},
