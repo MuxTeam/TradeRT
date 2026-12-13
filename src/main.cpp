@@ -1,3 +1,4 @@
+#include "blackbox.hpp"
 #include "journal.hpp"
 #include "stress.hpp"
 #include "transport.hpp"
@@ -121,8 +122,11 @@ int main(int argc, char** argv) {
         std::int64_t fault_delay_ms = 50;
         std::string fault_out;
         std::string journal_path;
+        std::string blackbox_out;
+        size_t blackbox_cap = 2048;
+        size_t blackbox_post = 256;
         std::int64_t reconcile_pos = 0;
-        bool set_ftype = false, set_fat = false, set_fdelay = false, set_fout = false, set_journal = false, set_latch = false, set_reconcile = false;
+        bool set_ftype = false, set_fat = false, set_fdelay = false, set_fout = false, set_journal = false, set_latch = false, set_reconcile = false, set_bb = false, set_bbcap = false, set_bbpost = false;
 
         std::string replay_mode = "fast";
         double replay_speed = 1.0;
@@ -180,6 +184,9 @@ int main(int argc, char** argv) {
                 else if (key == "--journal") { dup(set_journal); journal_path = val; }
                 else if (key == "--latch-file") { dup(set_latch); sched_cfg.latch_file = val; }
                 else if (key == "--reconcile-pos") { dup(set_reconcile); reconcile_pos = parse_int(val); }
+                else if (key == "--blackbox-out") { dup(set_bb); blackbox_out = val; }
+                else if (key == "--blackbox-capacity") { dup(set_bbcap); blackbox_cap = static_cast<size_t>(parse_int(val)); }
+                else if (key == "--blackbox-post") { dup(set_bbpost); blackbox_post = static_cast<size_t>(parse_int(val)); }
                 else if (key == "--replay-mode") { dup(set_rmode); replay_mode = val; }
                 else if (key == "--replay-speed") { dup(set_rspeed); replay_speed = parse_double(val); }
                 else if (key == "--burst-rate") { dup(set_brate); burst_rate = parse_int(val); }
@@ -304,6 +311,9 @@ int main(int argc, char** argv) {
         std::string fault_outcome = "NONE";
         bool fault_halted = false;
 
+        std::unique_ptr<FlightRecorder> blackbox;
+        if (set_bb) blackbox = std::make_unique<FlightRecorder>(blackbox_cap, blackbox_post);
+
         SchedReport last_sched{};
         CpuStress stress(stress_cfg);
         const auto wall_start = std::chrono::steady_clock::now();
@@ -384,6 +394,12 @@ int main(int argc, char** argv) {
 
                 if (out_res.outcome == OutcomeClass::UnknownOutcome || out_res.outcome == OutcomeClass::ServiceUnavailable) {
                     if (journal) journal->append_uncertain(o.id);
+                    if (blackbox) {
+                        blackbox->record(
+                            out_res.outcome == OutcomeClass::UnknownOutcome ? BlackBoxEventType::TimeoutUnknown : BlackBoxEventType::WatchdogEvent,
+                            o.id, ns, fault_pos_before, sched_cfg.priority, 2);
+                        blackbox->trigger_incident(outcome_class_name(out_res.outcome));
+                    }
                     fault_detect_ms = ns / 1000000;
                     fault_outcome = outcome_class_name(out_res.outcome);
                     fault_affected = ticks.size() - i;
@@ -391,6 +407,15 @@ int main(int argc, char** argv) {
                     fault_pos_after = fault_pos_before;
                     fault_halted = true;
                     break;
+                }
+                if (blackbox) {
+                    bool is_miss = ns > budget * 1000;
+                    blackbox->record(
+                        is_miss ? BlackBoxEventType::LatencyMiss : BlackBoxEventType::RequestDone,
+                        o.id, ns, out_res.result.position, sched_cfg.priority, is_miss ? 1 : 0);
+                    if (is_miss && !blackbox->triggered()) {
+                        blackbox->trigger_incident("LATENCY_BUDGET_VIOLATION");
+                    }
                 }
                 if (fault_triggered && run == 1 && idx == fault_at_tick) {
                     fault_detect_ms = ns / 1000000;
@@ -566,6 +591,10 @@ int main(int argc, char** argv) {
                << "  \"outcome_classification\": \"" << json_escape(fault_outcome) << "\",\n"
                << "  \"halted_fail_closed\": " << (fault_halted ? "true" : "false") << "\n"
                << "}\n";
+        }
+
+        if (blackbox) {
+            blackbox->export_json(blackbox_out, "tradert", platform_name(), mode, budget);
         }
 
         std::cout << "Platform=" << platform_name() << " mode=" << mode << " source=" << source
