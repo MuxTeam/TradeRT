@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 from benchmark import analyze_directory, analyze_run, position_history, risk_metrics, run_host_suite
 from import_mt5 import convert
 from report import _summarize_meta_group, render, render_dashboard, summarize
-from verify_run import FIELDS, compare, verify, verify_meta
+from verify_run import FIELDS, compare, verify, verify_meta, verify_record_count, verify_summary
 
 
 def _make_row(order_id=1, ts_ms=0, side='BUY', qty=5, bid=10000, ask=10002,
@@ -65,6 +65,86 @@ def _make_meta(rows, limits=None, replay_mode='fast', kill_at=-1, recover_at=-1)
 
 
 class Tools(unittest.TestCase):
+    def test_duplicate_and_gap_diagnostics(self):
+        for order_id, cause in ((1, 'duplicate'), (3, 'gap')):
+            with self.subTest(order_id=order_id):
+                with self.assertRaisesRegex(ValueError, f'{cause}.*order_id: expected 2, found {order_id}'):
+                    verify([_make_row(), _make_row(order_id, 1, pos=10)])
+
+    def test_missing_last_record_and_extra_records(self):
+        rows = [_make_row(), _make_row(2, 1, pos=10), _make_row(3, 0, run=2)]
+        self.assertEqual(verify(rows), 3)
+        with self.assertRaisesRegex(ValueError, 'audit row count: expected 4, found 3'):
+            verify_record_count(rows, ticks=2, repeat=2)
+        with self.assertRaisesRegex(ValueError, 'audit row count: expected 2, found 3'):
+            verify_record_count(rows, ticks=1, repeat=2)
+        with self.assertRaisesRegex(ValueError, 'run 1 row count: expected 1, found 2'):
+            verify_record_count(rows, ticks=1, repeat=3)
+
+    def test_summary_metric_tampering(self):
+        rows = [_make_row(lat=1000), _make_row(2, 1, qty=11, result='QUANTITY', fill=0, lat=3000)]
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'audit.csv'
+            with path.open('w', newline='', encoding='utf-8') as stream:
+                writer = csv.DictWriter(stream, fieldnames=FIELDS)
+                writer.writeheader()
+                writer.writerows(rows)
+            run = analyze_run(path)
+        self.assertTrue(verify_summary(rows, run))
+        for field, expected, wrong in (
+            ('events', 2, 3), ('processed', 2, 1), ('filled', 1, 2), ('rejected', 1, 0),
+            ('fill_rate', 0.5, 0.9), ('rejection_rate', 0.5, 0.1), ('budget_violations', 0, 1),
+            ('reasons.QUANTITY', 1, 2), ('rejection_reasons.QUANTITY.count', 1, 3),
+            ('submit_latency_us.p50', 1.0, 2), ('submit_latency_us.p95', 3.0, 4),
+            ('submit_latency_us.p99', 3.0, 7), ('submit_latency_us.max', 3.0, 5),
+            ('submit_latency_us.mean', 2.0, 9), ('engine_submission_latency.p99', 3000, 3001),
+        ):
+            with self.subTest(field=field):
+                changed = json.loads(json.dumps(run))
+                obj = changed
+                keys = field.split('.')
+                for key in keys[:-1]:
+                    obj = obj[key]
+                obj[keys[-1]] = wrong
+                with self.assertRaises(ValueError) as error:
+                    verify_summary(rows, changed)
+                self.assertIn(field, str(error.exception))
+                self.assertIn(f'expected {expected}, found {wrong}', str(error.exception))
+
+    def test_real_benchmark_verifier_cli_and_dataset_hash(self):
+        root = Path(__file__).resolve().parents[1]
+        exe = root / 'build/host' / ('tradert.exe' if sys.platform == 'win32' else 'tradert')
+        if not exe.exists():
+            self.skipTest(f'host binary not built at {exe}')
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder)
+            dataset = root / 'data/sample_ticks.csv'
+            summary = run_host_suite(exe, dataset, out, repeat=2, sizes=[4, 8],
+                                     run_id='trial', direct_only=True)
+            audit = out / 'trial/size_4/host_direct.csv'
+            path = out / 'trial/summary.json'
+            cmd = [sys.executable, str(root / 'tools/verify_run.py'), str(audit),
+                   '--summary', str(path), '--dataset', str(dataset)]
+            result = subprocess.run(cmd, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('Verified 8 events', result.stdout)
+            metrics = summary['size_comparison'][0]['workloads']['host_direct']
+            original = metrics['p99_us']
+            metrics['p99_us'] = -1
+            path.write_text(json.dumps(summary), encoding='utf-8')
+            result = subprocess.run(cmd, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn(f'size_comparison.4.host_direct.p99_us: expected {original}, found -1',
+                          result.stderr)
+            metrics['p99_us'] = original
+            summary['dataset_sha256'] = '0' * 64
+            path.write_text(json.dumps(summary), encoding='utf-8')
+            result = subprocess.run(cmd, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn('dataset_sha256: expected', result.stderr)
+            self.assertIn(hashlib.sha256(dataset.read_bytes()).hexdigest(), result.stderr)
+            self.assertIn("found '" + '0' * 64 + "'", result.stderr)
+
     def test_benchmark_process_failures(self):
         benchmark = Path(__file__).resolve().parents[1] / 'tools' / 'benchmark.py'
         with tempfile.TemporaryDirectory() as folder:
