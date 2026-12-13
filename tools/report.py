@@ -83,7 +83,7 @@ def _svg_bars(items, max_val=None, unit='µs'):
     return ''.join(rows)
 
 
-def render_dashboard(summary):
+def render_dashboard(summary, redact_historical=False):
     """Render the full 13-section standalone offline financial-terminal dashboard."""
     e = html.escape
     runs = summary.get('runs', [])
@@ -267,10 +267,34 @@ def render_dashboard(summary):
     )
 
     # Compact JSON embedded for interactive Section 2 Market & Order Timeline (FR-26)
+    def _tl_points(run):
+        pts = run.get('timeline', [])
+        if not redact_historical or run.get('source') != 'historical' or not pts:
+            return pts
+        lo = min(p['bid'] for p in pts)
+        hi = max(p['ask'] for p in pts)
+        span = max(1, hi - lo)
+        return [
+            {
+                'order_id': p['order_id'],
+                'ts_ms': p['ts_ms'],
+                'bid': round(1000 * (p['bid'] - lo) / span),
+                'ask': round(1000 * (p['ask'] - lo) / span),
+                'side': p['side'],
+                'result': p['result'],
+                'position': p['position'],
+                'latency_us': p['latency_us'],
+            }
+            for p in pts
+        ]
+
     tl_payload = json.dumps({
         r['name']: {
-            'source': r['source'], 'mode': r['mode'], 'replay': r['replay_mode'],
-            'points': r.get('timeline', []),
+            'source': r['source'],
+            'mode': r['mode'],
+            'replay': r['replay_mode'],
+            'redacted': bool(redact_historical and r['source'] == 'historical'),
+            'points': _tl_points(r),
         }
         for r in runs if r.get('timeline')
     })
@@ -385,7 +409,10 @@ function drawTimeline() {{
       dots += `<circle cx="${{x}}" cy="${{ya}}" r="2.6" fill="${{c}}"><title>order=${{p.order_id}} ${{p.side}} ${{p.result}} pos=${{p.position}} lat=${{p.latency_us}}us</title></circle>`;
     }}
   }});
-  svg.innerHTML = `<path d="M30 20 V190 H870" fill="none" stroke="#334155"/><polyline points="${{bidLine}}" fill="none" stroke="#475569" stroke-width="1.2"/><polyline points="${{askLine}}" fill="none" stroke="#64748b" stroke-width="1.2"/>${{dots}}<text x="34" y="16" fill="#94a3b8" font-size="11">Quote ticks: ${{lo}}..${{hi}} (sampled ${{pts.length}} pts)</text>`;
+  const axisLabel = d.redacted
+    ? `Normalized relative index: ${{lo}}..${{hi}} (raw historical broker quotes redacted; ${{pts.length}} pts)`
+    : `Quote ticks: ${{lo}}..${{hi}} (sampled ${{pts.length}} pts)`;
+  svg.innerHTML = `<path d="M30 20 V190 H870" fill="none" stroke="#334155"/><polyline points="${{bidLine}}" fill="none" stroke="#475569" stroke-width="1.2"/><polyline points="${{askLine}}" fill="none" stroke="#64748b" stroke-width="1.2"/>${{dots}}<text x="34" y="16" fill="#94a3b8" font-size="11">${{axisLabel}}</text>`;
   info.textContent = `Source: ${{d.source}} | Mode: ${{d.mode}} | Replay: ${{d.replay}} | Highlighted markers: ${{shown}}`;
 }}
 document.getElementById('tl-run').addEventListener('change', drawTimeline);
@@ -401,12 +428,13 @@ if __name__ == '__main__':
     p.add_argument('input', nargs='?', help='Single event CSV (v1 mode)')
     p.add_argument('output', help='Output HTML path')
     p.add_argument('--benchmark-json', help='Render 13-section offline dashboard from benchmark.py JSON summary')
+    p.add_argument('--redact-historical-quotes', action='store_true', help='Normalize historical bid/ask to 0..1000 relative index for public distribution')
     a = p.parse_args()
     if a.benchmark_json:
         summary = json.loads(Path(a.benchmark_json).read_text(encoding='utf-8'))
         Path(a.output).parent.mkdir(parents=True, exist_ok=True)
-        Path(a.output).write_text(render_dashboard(summary), encoding='utf-8')
-        print(f"Rendered 13-section offline dashboard ({len(summary.get('runs', []))} runs) -> {a.output}")
+        Path(a.output).write_text(render_dashboard(summary, redact_historical=a.redact_historical_quotes), encoding='utf-8')
+        print(f"Rendered 13-section offline dashboard ({len(summary.get('runs', []))} runs, redacted={a.redact_historical_quotes}) -> {a.output}")
     else:
         if not a.input:
             p.error('input CSV is required unless --benchmark-json is provided')
