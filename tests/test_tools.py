@@ -1,12 +1,15 @@
 import csv
+import hashlib
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
-from benchmark import analyze_directory, analyze_run, position_history, risk_metrics
+from benchmark import analyze_directory, analyze_run, position_history, risk_metrics, run_host_suite
 from import_mt5 import convert
 from report import _summarize_meta_group, render, render_dashboard, summarize
 from verify_run import FIELDS, compare, verify, verify_meta
@@ -62,6 +65,101 @@ def _make_meta(rows, limits=None, replay_mode='fast', kill_at=-1, recover_at=-1)
 
 
 class Tools(unittest.TestCase):
+    def test_benchmark_process_failures(self):
+        benchmark = Path(__file__).resolve().parents[1] / 'tools' / 'benchmark.py'
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            script, output = root / 'fake.py', root / 'summary.json'
+            for code, status, message in (
+                ('import time; time.sleep(10)', 'TIMEOUT', 'TIMEOUT after'),
+                ('import sys; sys.exit(7)', 'ERROR', 'exited with code 7'),
+                ('pass', 'ERROR', 'missing or empty audit CSV'),
+            ):
+                with self.subTest(status=status, message=message):
+                    script.write_text(code, encoding='utf-8')
+                    proc = subprocess.run([sys.executable, str(benchmark), 'run', '--exe', sys.executable,
+                                           '--input', str(script), '--out-dir', folder, '--output', str(output),
+                                           '--timeout-s', '0.1' if status == 'TIMEOUT' else '5'],
+                                          capture_output=True, text=True, timeout=20)
+                    self.assertNotEqual(proc.returncode, 0)
+                    self.assertIn(message, proc.stderr)
+                    result = json.loads(output.read_text(encoding='utf-8'))
+                    self.assertEqual(result['status'], status)
+                    self.assertIn(message, result['error'])
+
+    def test_warmup_and_provenance(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            script = root / 'fixture.py'
+            rows = [_make_row(lat=3000), _make_row(2, 1, lat=1000, pos=10)]
+            script.write_text(f"""import csv, json, sys
+from pathlib import Path
+audit = Path(sys.argv[1])
+rows = {rows!r}
+if 'warmups' in audit.parts:
+    rows[0]['latency_ns'] = '900000'
+with audit.open('w', newline='') as stream:
+    writer = csv.DictWriter(stream, fieldnames={FIELDS!r})
+    writer.writeheader()
+    writer.writerows(rows)
+Path(sys.argv[-1]).write_text(json.dumps({_make_meta(rows)!r}), encoding='utf-8')
+""", encoding='utf-8')
+            result = run_host_suite(sys.executable, script, root, repeat=1, warmup_runs=1, direct_only=True)
+            self.assertEqual(result['dataset_sha256'], hashlib.sha256(script.read_bytes()).hexdigest())
+            self.assertIn('commit_sha', result)
+            self.assertIn('git_dirty', result)
+            self.assertIn('cpu_count', result['environment'])
+            self.assertIn('binary_sha256', result['build_config'])
+            self.assertEqual(result['method'], 'nearest-rank')
+            self.assertEqual(result['warmup_count'], 1)
+            self.assertEqual(result['warmups'][0]['engine_submission_latency']['max'], 900000)
+            self.assertTrue((root / 'warmups/1/host_direct.csv').is_file())
+            run, = result['runs']
+            self.assertEqual(run['events'], 2)
+            self.assertEqual(run['submit_latency_us']['max'], 3)
+            self.assertEqual(run['engine_submission_latency']['p50'], 1000)
+            self.assertEqual(run['derived_submission_throughput'], 500000)
+            self.assertEqual(run['cli_wall_clock_throughput'], 2e9 / run['cli_wall_clock_ns'])
+            self.assertIn('includes process startup, initialization and file I/O',
+                          result['throughput_labels']['cli_wall_clock_throughput'])
+
+    def test_matrix_rejects_invalid_sizes_before_execution(self):
+        with tempfile.TemporaryDirectory() as folder:
+            dataset = Path(folder) / 'tiny.csv'
+            dataset.write_bytes(b'ts_ms,bid_ticks,ask_ticks\n0,100,101\n')
+            for sizes, message in (([1, 2], 'contains only 1'), ([1000001], '1000000'),
+                                   ([250000], '2000000'), ([1, 1], 'unique')):
+                with self.assertRaisesRegex(ValueError, message):
+                    run_host_suite(sys.executable, dataset, folder, sizes=sizes, run_id='trial')
+            self.assertFalse((Path(folder) / 'trial').exists())
+
+    def test_matrix_prefixes_and_signed_changes(self):
+        def execute(exe, dataset, folder, name, flags, timeout_s, budgets):
+            size = len(dataset.read_bytes().splitlines()) - 1
+            return dict(name=name, events=size, platform='Windows', verified=True,
+                        throughput_ops_per_sec=100 / size, derived_submission_throughput=None,
+                        cli_wall_clock_throughput=50, budget_violations=0,
+                        submit_latency_us=dict.fromkeys(('p50', 'p95', 'p99', 'max'), size))
+
+        with tempfile.TemporaryDirectory() as folder, patch('benchmark._execute', side_effect=execute):
+            root = Path(folder)
+            dataset = root / 'ticks.csv'
+            dataset.write_bytes(b'ts_ms,bid_ticks,ask_ticks\n0,100,101\n1,101,102\n')
+            summary = run_host_suite(sys.executable, dataset, root, sizes=[1, 2], run_id='trial',
+                                     direct_only=True, repeat=1)
+            for size in (1, 2):
+                directory = root / 'trial' / f'size_{size}'
+                self.assertTrue((directory / 'summary.json').is_file())
+                self.assertEqual((directory / 'input/ticks.csv').read_bytes(),
+                                 b''.join(dataset.read_bytes().splitlines(True)[:size + 1]))
+            first, second = summary['size_comparison']
+            self.assertIsNone(first['workloads']['host_direct']['change_pct']['p99_us'])
+            changes = second['workloads']['host_direct']['change_pct']
+            self.assertEqual(changes['throughput_ops_per_sec'], -50)
+            self.assertEqual(changes['p99_us'], 100)
+            self.assertIsNone(changes['budget_violations'])
+            self.assertIsNone(changes['derived_submission_throughput'])
+
     def test_import(self):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / 'in.csv'
