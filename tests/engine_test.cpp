@@ -202,18 +202,28 @@ void test_profiles_stress_and_sched() {
     // FR-16: Scheduling validation & QNX native scheduling verification
     check_throws([] { (void)make_transport(false, Limits{}, SchedConfig{SchedPolicy::Fifo, 15}); }, "direct rejects sched");
     check_throws([] { (void)parse_sched_policy("bogus"); }, "bad sched policy");
+    check_throws([] { (void)parse_sched_scope("bogus"); }, "bad sched scope");
+    check(parse_sched_scope("server") == SchedScope::Server && parse_sched_scope("client") == SchedScope::Client && parse_sched_scope("both") == SchedScope::Both, "sched scope parse");
+    // FR-29: Missing/unavailable separate-process service must fail closed
+    check_throws([] { (void)make_proc_transport("tradert_nonexistent_svc"); }, "proc transport fails closed");
     if (native_available()) {
         check_throws([] { (void)make_transport(true, Limits{}, SchedConfig{SchedPolicy::Fifo, 0}); }, "sched prio 0");
         check_throws([] { (void)make_transport(true, Limits{}, SchedConfig{SchedPolicy::Fifo, 32}); }, "sched prio >31");
         check_throws([] { (void)make_transport(true, Limits{}, SchedConfig{SchedPolicy::Fifo, -1}); }, "sched fifo missing prio");
         auto def_t = make_transport(true);
         auto def_rep = def_t->sched_report();
-        check(def_rep.effective_priority > 0, "qnx default effective prio");
-        auto elev_t = make_transport(true, Limits{}, SchedConfig{SchedPolicy::Rr, 15});
-        auto elev_rep = elev_t->sched_report();
-        check(elev_rep.applied && elev_rep.effective_policy == "rr" && elev_rep.effective_priority == 15, "qnx rr prio 15 applied");
-        auto r = elev_t->submit(Order{1, 0, 10000, 10002, 5, 1});
-        check(r.reason == Reason::Filled && r.position == 5, "qnx elevated submit");
+        check(def_rep.effective_priority > 0 && def_rep.client_effective_priority > 0, "qnx default effective prios");
+        auto elev_srv = make_transport(true, Limits{}, SchedConfig{SchedPolicy::Rr, 15, SchedScope::Server});
+        auto rep_srv = elev_srv->sched_report();
+        check(rep_srv.applied && rep_srv.effective_policy == "rr" && rep_srv.effective_priority == 15 && !rep_srv.client_applied, "qnx server-only rr:15");
+        auto elev_cli = make_transport(true, Limits{}, SchedConfig{SchedPolicy::Rr, 15, SchedScope::Client});
+        auto rep_cli = elev_cli->sched_report();
+        check(!rep_cli.applied && rep_cli.client_applied && rep_cli.client_effective_priority == 15, "qnx client-only rr:15");
+        auto elev_both = make_transport(true, Limits{}, SchedConfig{SchedPolicy::Rr, 15, SchedScope::Both});
+        auto rep_both = elev_both->sched_report();
+        check(rep_both.applied && rep_both.effective_priority == 15 && rep_both.client_applied && rep_both.client_effective_priority == 15, "qnx both rr:15");
+        auto r = elev_both->submit(Order{1, 0, 10000, 10002, 5, 1});
+        check(r.reason == Reason::Filled && r.position == 5, "qnx elevated both submit");
     }
 }
 

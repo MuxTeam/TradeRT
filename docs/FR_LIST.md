@@ -53,8 +53,8 @@
 
 | ID | Requirement | Priority | Owner | Dependencies | Acceptance | Status |
 |---|---|---|---|---|---|---|
-| FR-28 | QNX kernel tracing and latency investigation | P2 | 1 | FR-08 | `tracelogger` / `traceprinter` kernel trace capture on QNX target documenting scheduling/IPC events | Implemented & Verified (`18,273` decoded events in `qnx_trace.kev`) |
-| FR-29 | Separate-process risk service isolation | P2 | 1 | FR-08 | Optional multi-process QNX `name_attach`/`name_open` client-server mode | Deferred (P2 Optional — omitted to preserve stability) |
+| FR-28 | QNX kernel tracing and latency investigation | P2 | 1 | FR-08 | `tracelogger` / `traceprinter` + `scripts/analyze_qnx_trace.py` JSON summaries of dispatch & IPC intervals | Implemented & Verified (`trace_def_summary.json`, `trace_both_summary.json`) |
+| FR-29 | Separate-process risk service isolation | P2 | 1 | FR-08 | `tradert_riskd` (`name_attach`) + fail-closed `native-proc` (`name_open`/`MsgSend`), preserving `direct`/`native` modes | Implemented & Verified (QNX 8.0.0: 100k equiv + fail-closed PASS) |
 
 **Total Functional Requirements**: **32** (14 Phase 1 preserved + 18 Phase 2 added).
 
