@@ -1,128 +1,188 @@
-# TradeRT QNX 8.0 Codelab — Real-Time Order Path & Risk Control Lab (FR-31)
+# TradeRT BlackBox — QNX 8.0 Developer Codelab (FR-31)
 
-This hands-on tutorial guides developers through building, cross-compiling, running, and benchmarking **TradeRT** on **QNX Software Development Platform (SDP) 8.0**. Every command and measurement below is reproduced directly from the verified TradeRT codebase and QNX 8.0.0 x86_64 execution.
+**Real-Time Incident Intelligence for QNX · Detect. Diagnose. Reproduce. Validate.**
 
-> **Scope & Honest Disclosure**: TradeRT is a deterministic simulation and benchmarking tool (no live trading, no profitability claims). The target measurements shown below were executed on **QNX 8.0.0 x86_64** under **QEMU 11.1.0 software emulation (`-accel tcg`)**, which demonstrates genuine QNX microkernel IPC and priority scheduling behavior without claiming hard-real-time guarantees from QEMU.
+This hands-on English tutorial walks QNX developers through building **TradeRT BlackBox**, running controlled QNX priority-inheritance experiments, integrating the zero-allocation `FlightRecorder` into a non-financial IPC application, diagnosing real-time incidents, creating portable synthetic reproduction packages, validating before/after fixes, and interpreting evidence honestly.
+
+> **Honest Verification & Scope Disclosure**:
+> - **Host-verified today (public-safe synthetic data)**: C++17 engine, `FlightRecorder`, `scripts/blackbox.py`, `scripts/advise_config.py`, `scripts/reproduce.py --mode host`, and the 13-section offline dashboard (`examples/qnx_dashboard.html`).
+> - **Previously verified on QNX 8.0.0 x86_64 (QEMU 11.1.0 TCG, 2 vCPU)**: Native IPC (`ChannelCreate`/`MsgSend`/`MsgReceive`/`MsgReply`), 5× priority inheritance (`670.4` vs `3.8` misses), 4-way scheduling matrix, `tradert_riskd` separate-process isolation, `tradert_watchdog` pulse/timer fault detection, `TimerTimeout` fail-closed protection, `tracelogger` kernel traces, and `ipc_ping_demo --native` (`5,000` pings, `0` misses).
+> - **Cross-compiled for QNX x86_64, pending live QNX runtime authorization**: Phase 3.1/4 live target runs (`FR-34` live latch, `FR-38` durable restart, `FR-43`/`FR-48` live QNX BlackBox capture).
+> - **No hard-real-time guarantees from QEMU TCG** and **no live trading / profitability claims**.
 
 ---
 
 ## 1. Prerequisites & QNX SDP 8.0 Setup
-1. Register for a free non-commercial **QNX Everywhere** license at [qnx.com/getqnx](https://www.qnx.com/getqnx) and install **QNX SDP 8.0** via QNX Software Center (e.g. `C:\Users\Administrator\qnx800` on Windows or `~/qnx800` on Linux).
-2. Install **QEMU** (`qemu-system-x86_64`), **CMake**, a host C++17 compiler, and **Python 3**.
-3. Initialize the SDP 8.0 environment and verify compiler variants:
-   ```cmd
-   call C:\Users\Administrator\qnx800\qnxsdp-env.bat
-   q++ -V
-   ```
-   Expected output includes `12.2.0,gcc_ntox86_64 (default)`.
-4. Build a local x86_64 QEMU target image (outside the Git repository) with SSH key login:
-   ```cmd
-   ssh-keygen -q -t ed25519 -N "" -f %USERPROFILE%\.ssh\id_ed25519
-   mkdir %USERPROFILE%\qnx-vm && cd /d %USERPROFILE%\qnx-vm
-   mkqnximage --type=qemu --arch=x86_64 --ssh-ident=C:/Users/Administrator/.ssh/id_ed25519.pub --noprompt
-   ```
+1. **Host tools (required for public-safe host reproduction)**: CMake ≥ 3.16, C++17 compiler (`g++`, `clang++`, or MinGW-w64), Python 3.9+ (stdlib only), Git.
+2. **Optional QNX target tools (for authorized QNX reproduction)**:
+   - Register for a non-commercial **QNX Everywhere** license and install **QNX SDP 8.0** (e.g., `~/qnx800` on Linux or `C:\Users\Administrator\qnx800` on Windows) plus **QEMU** (`qemu-system-x86_64`).
+   - Initialize the environment and confirm `q++`:
+     ```sh
+     source ~/qnx800/qnxsdp-env.sh   # Windows: call C:\Users\Administrator\qnx800\qnxsdp-env.bat
+     q++ -V                          # Expect: 12.2.0,gcc_ntox86_64
+     ```
+   - Verify your intended runtime environment complies with your accepted QNX license before booting any target image.
 
 ---
 
-## 2. TradeRT Architecture & QNX Native IPC
-TradeRT separates quote ingestion, replay/stress control, transport, and deterministic pre-trade risk checks:
-- **Risk Engine** (`include/engine.hpp`, `src/engine.cpp`): Bounded integer price math (`0 < bid <= ask <= 10^9`, `qty <= 10^6`, zero dynamic allocation or disk I/O inside `process()`). Rejection priority: `INVALID -> KILL_SWITCH -> SPREAD -> QUANTITY -> NOTIONAL -> POSITION -> FILLED`.
-- **Native QNX IPC Transport** (`src/transport.cpp`, compiled under `#ifdef __QNXNTO__`):
-  - Server thread creates a kernel channel with `ChannelCreate(0)` and attaches via `ConnectAttach(0, 0, chid_, _NTO_SIDE_CHANNEL, 0)`.
-  - Client submits trivially copyable `Request{Cmd, Order}` structs synchronously via `MsgSend(coid_, &req, sizeof(req), &r, sizeof(r))`.
-  - Server loops on `MsgReceive` → `engine_.process()` (or `KillSwitchOn`/`KillSwitchOff`/`Shutdown`) → `MsgReply`.
-  - Optional QNX scheduling (`FR-16`) configures the server thread via `pthread_setschedparam(SCHED_FIFO|SCHED_RR, priority)` (bounded `1..31` to avoid starving critical system threads) and verifies effective scheduling via `pthread_getschedparam`.
-- **Bounded CPU Stress Generator** (`src/stress.cpp`, `FR-15`): RAII duty-cycled worker threads with hard auto-stop duration (`1..60000 ms`) and deterministic cleanup.
+## 2. QNX Native IPC Fundamentals & TradeRT Architecture
+TradeRT uses financial pre-trade risk checking as its reference workload while keeping the IPC, fault-injection, and BlackBox layers reusable across any QNX service:
 
----
-
-## 3. Cross-Compilation for QNX 8.0 x86_64
-From the TradeRT repository root (with `qnxsdp-env` active):
-```cmd
-mkdir build\qnx
-q++ -V gcc_ntox86_64 -std=c++17 -O2 -Wall -Wextra -Iinclude src/engine.cpp src/transport.cpp src/stress.cpp src/main.cpp -o build/qnx/tradert
-q++ -V gcc_ntox86_64 -std=c++17 -O2 -Wall -Wextra -Iinclude src/engine.cpp src/transport.cpp src/stress.cpp tests/engine_test.cpp -o build/qnx/engine_test
 ```
-*(On Linux/macOS hosts, run `source ~/qnx800/qnxsdp-env.sh && bash scripts/build_qnx.sh gcc_ntox86_64`.)*
+Market/Synthetic Input ─▶ Transport (direct | QNX native MsgSend | native-proc)
+                             │
+                             ├─▶ Risk Engine (bounded int64 math, zero hot-path I/O)
+                             ├─▶ FlightRecorder (include/blackbox.hpp, ~35 ns/event)
+                             └─▶ CRC32 Write-Ahead Journal (INTENT → COMMIT/REJECT)
+```
+
+- **QNX Synchronous Message Passing (`src/transport.cpp`, `#ifdef __QNXNTO__`)**:
+  - `ChannelCreate(0)` enables native QNX priority inheritance by default; passing `_NTO_CHF_FIXED_PRIORITY` (`--fixed-priority`) disables inheritance so priority inversion can be measured directly.
+  - `TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_SEND | _NTO_TIMEOUT_REPLY, ...)` bounds client waits and triggers `UNKNOWN_OUTCOME` fail-closed protection on expiry.
+  - `_NTO_CHF_UNBLOCK` is intentionally omitted so a hung server cannot trap a timed-out client.
+- **Separate-Process Isolation (`src/riskd.cpp`)**: Registers a named channel via `name_attach()`; clients connect via `name_open()` and fail closed on disconnect.
+- **Native Watchdog (`src/watchdog.cpp`)**: Uses `timer_create` + QNX pulses (`MsgReceivePulse`) to transition `STARTING → HEALTHY → DEGRADED → HALTED_SAFE`.
 
 ---
 
-## 4. Boot QNX 8.0 Target & Transfer Artifacts
-Launch the QNX 8.0 x86_64 image in QEMU (software emulation `-accel tcg`, 2 vCPUs, 1 GB RAM, SSH forwarded on `127.0.0.1:2222`):
-```powershell
-qemu-system-x86_64.exe -accel tcg -smp 2 -cpu max -m 1G `
-  -kernel C:\Users\Administrator\qnx-vm\output\ifs.bin `
-  -drive file=C:\Users\Administrator\qnx-vm\output\disk-qemu,if=ide,format=raw,id=drv0 `
-  -netdev user,id=net0,hostfwd=tcp:127.0.0.1:2222-:22 -device virtio-net-pci,netdev=net0 -display none
-```
-Verify the QNX kernel and transfer binaries plus datasets:
-```powershell
-$opts = @("-o","StrictHostKeyChecking=no","-o","Ciphers=aes128-ctr","-o","MACs=hmac-sha2-256","-i","$env:USERPROFILE\.ssh\id_ed25519")
-ssh @opts -p 2222 root@127.0.0.1 "uname -a; mkdir -p /tmp/tradert"
-scp @opts -P 2222 build/qnx/tradert build/qnx/engine_test data/sample_ticks.csv root@127.0.0.1:/tmp/tradert/
-```
-*(If you have normalized historical NASDAQ ticks in `data/private/us100_ticks.csv`, transfer them to `/tmp/tradert/` as well.)*
-
----
-
-## 5. Run Functional Risk, IPC & Scheduling Tests on QNX
+## 3. One-Command Public-Safe Host Reproduction (No QNX or Private Data Required)
+Run from the repository root:
 ```sh
-cd /tmp/tradert
-chmod +x tradert engine_test
-./engine_test
+python scripts/reproduce.py --mode host --out-dir results/evidence_package
 ```
-Expected output: `Risk tests PASS` (verifies `direct` and `native` QNX IPC, default and NASDAQ limits, overflow bounds, `KILL_SWITCH` activation/recovery over IPC, bounded `CpuStress`, and QNX `SCHED_RR` priority 15).
+This builds all host binaries, executes `ctest` (`engine_test`) and `unittest` (`13` Python tests), runs synthetic benchmarks, exercises delay/timeout/duplicate/out-of-order/journal/latch fault scenarios, runs the rule-based advisor, renders an offline HTML report, and writes a checksummed `results/evidence_package/manifest.json`.
 
----
-
-## 6. Reproduce QNX Benchmark & Crisis Experiments
-Run the synthetic baseline (`16,000` events) and 100,000-tick `US100.cash` (`--risk-profile nasdaq`) experiments on the QNX target:
+For the fast regression gate only:
 ```sh
-# 1. Synthetic Direct vs Native IPC
-./tradert sample_ticks.csv syn_direct.csv direct 1000 1000 synthetic --meta-out syn_direct.json
-./tradert sample_ticks.csv syn_native.csv native 1000 1000 synthetic --meta-out syn_native.json
-
-# 2. Idle 100k NASDAQ Direct vs Native IPC
-./tradert us100_ticks.csv us100_direct.csv direct 1 1000 historical --risk-profile nasdaq --meta-out us100_direct.json
-./tradert us100_ticks.csv us100_native.csv native 1 1000 historical --risk-profile nasdaq --meta-out us100_native.json
-
-# 3. CPU Stress (2 workers @ 80%): Default (rr:10) vs Elevated QNX Scheduling (rr:15)
-./tradert us100_ticks.csv us100_native_stress_def.csv native 1 1000 historical --risk-profile nasdaq --stress-workers 2 --stress-intensity 80 --stress-duration-ms 30000 --meta-out us100_native_stress_def.json
-./tradert us100_ticks.csv us100_native_stress_rr15.csv native 1 1000 historical --risk-profile nasdaq --stress-workers 2 --stress-intensity 80 --stress-duration-ms 30000 --sched-policy rr --sched-priority 15 --meta-out us100_native_stress_rr15.json
-
-# 4. Market Crisis + Emergency Kill Switch (tick 30,000) & Controlled Recovery (tick 60,000)
-./tradert us100_ticks.csv us100_crisis_native.csv native 1 1000 historical --risk-profile nasdaq --replay-mode crisis --burst-rate 200000 --burst-count 2000 --kill-at-tick 30000 --recover-at-tick 60000 --meta-out us100_crisis_native.json
+python scripts/verify_host.py
 ```
-
-### Reference Verified QNX 8.0.0 Measurements (QEMU 11.1.0 TCG, 2 vCPU)
-- **Idle 100k NASDAQ**: `direct` `p99 = 0.50 µs` (`0` misses) vs `native` `p99 = 161.17 µs` (`30` misses > `1000 µs`); identical risk decisions (`44,415` fills, `55,585` rejects).
-- **4-Way 5× Interleaved Stressed 100k NASDAQ (2×80% CPU stress)**:
-  - Default (`cli rr:10, srv rr:10`): `p99 = 693.46 ± 440.13 µs`, `875.8 ± 186.4` misses, `22,908 ops/s`.
-  - Server-only (`--sched-scope server`, `cli rr:10, srv rr:15`): `p99 = 590.89 ± 477.41 µs`, `888.6 ± 171.1` misses (client thread still contends at priority 10).
-  - Client-only (`--sched-scope client`, `cli rr:15, srv rr:10`): `p99 = 71.34 ± 18.15 µs`, `6.0 ± 5.8` misses, `62,187 ops/s` (QNX `MsgSend` priority inheritance).
-  - Both (`--sched-scope both`, `cli rr:15, srv rr:15`): `p99 = 70.67 ± 16.54 µs`, `7.2 ± 8.6` misses, `62,309 ops/s`.
-- **Separate-Process Risk Service (`tradert_riskd` + `native-proc`, FR-29)**: `100,000/100,000` identical decisions, `p50 = 71.10 µs`, `p99 = 280.61 µs`, `31` misses, fail-closed when service stops.
-- **Crisis + Kill Switch**: `30,000` consecutive `KILL_SWITCH` rejects with zero position mutation, followed by clean recovery at tick `60,000` (`23,867` total fills; 100% identical between `direct` and `native`).
 
 ---
 
-## 7. Independent Audit & Offline Dashboard Generation
-Copy the unmodified `.csv` and `.json` files to `results/qnx_verified/` on your host, then run:
+## 4. Priority Inheritance Experiment (FR-36)
+Under 2-worker 90% CPU stress (`rr:14`) with a high-priority client (`rr:18`) and default server (`rr:10`), disabling QNX priority inheritance via `--fixed-priority` (`_NTO_CHF_FIXED_PRIORITY`) induces classic priority inversion.
+
+Across **5 interleaved repetitions** on **QNX 8.0.0 x86_64 (QEMU TCG, 100,000 events)**:
+| Metric (Mean ± SD) | Fixed Priority (`_NTO_CHF_FIXED_PRIORITY`) | Native Priority Inheritance | Delta |
+|---|---:|---:|---:|
+| Observed Server Priority | `10..10` | `18..18` (inherited) | Elevated during IPC |
+| Deadline Misses (`1000 µs`) | `670.4 ± 57.3` | `3.8 ± 1.6` | **`-99.43%`** |
+| Submit `p99` Latency | `151.69 ± 17.16 µs` | `54.80 ± 9.35 µs` | **`-63.87%`** |
+| Submit `max` Latency | `21,994.7 ± 5,442.5 µs` | `2,226.8 ± 977.0 µs` | **`-89.88%`** |
+| Throughput | `17,789 ± 3,273 ops/s` | `66,042 ± 3,300 ops/s` | **`+271.26%`** |
+
+*(Prior 4-way scheduling runs also showed that elevating only the server to `rr:15` while leaving the client at `10` did **not** improve misses: `888.6` vs `875.8` misses. Never assume priority tuning helps without measuring.)*
+
+---
+
+## 5. Integrating BlackBox Into Your Own QNX Application (FR-43, FR-48)
+`include/blackbox.hpp` is a single-header, zero-dependency C++17 recorder (`~35 ns/event` hot-path overhead, zero heap allocations in `record()`).
+
+**Thread-safety contract**: `FlightRecorder` is a **single-producer, unsynchronized** recorder. Call `record()` / `trigger_incident()` from one producer thread only, and call `export_json()` after the loop quiesces.
+
+Example (taken directly from `examples/ipc_ping_demo.cpp`):
+```cpp
+#include "blackbox.hpp"
+
+tradert::FlightRecorder recorder(/*capacity=*/512, /*post_window=*/64);
+
+// Inside the hot loop (O(1), noexcept, zero allocation):
+recorder.record(
+    miss ? tradert::BlackBoxEventType::LatencyMiss
+         : tradert::BlackBoxEventType::RequestDone,
+    request_id, latency_ns, payload_val, eff_priority, miss ? 1 : 0);
+if (miss && !recorder.triggered()) {
+    recorder.trigger_incident("GENERIC_IPC_DEADLINE_MISS");
+}
+
+// After loop completes (outside critical path):
+recorder.export_json("blackbox.json", "ipc_ping_demo", platform, mode, budget_us);
+```
+
+Run the domain-neutral ping demo with an injected 10 ms fault:
 ```sh
-# Independent single-pair equivalence check
-python tools/verify_run.py results/qnx_verified/syn_native.csv --compare results/qnx_verified/syn_direct.csv --meta results/qnx_verified/syn_native.json
-
-# Full multi-experiment statistical analysis, multi-budget SLA (50..1000 us), and PASS/FAIL verdicts
-python tools/benchmark.py analyze --input-dir results/qnx_verified --output results/qnx_benchmark_summary.json
-
-# Generate standalone 13-section offline financial-terminal dashboard
-python tools/report.py --benchmark-json results/qnx_benchmark_summary.json examples/qnx_dashboard.html
+./build/host/ipc_ping_demo --direct --events 500 --budget-us 1000 \
+  --fault-at 100 --fault-delay-ms 10 --blackbox-out results/ipc_ping_bb.json
 ```
-Open `examples/qnx_dashboard.html` directly in any browser without internet access.
 
 ---
 
-## 8. Interpreting the Dashboard
-- **Direct vs Native IPC**: Direct mode measures in-process function call overhead (control); native mode includes QNX kernel `MsgSend`/`MsgReceive`/`MsgReply` context switch and scheduling.
-- **Submit Latency vs Queue Delay vs Throughput**: Submission latency strictly brackets `Transport::submit()`; queue/pacing delay is reported separately only in `paced`/`burst`/`crisis` modes; wall-clock throughput covers the full replay loop.
-- **Verdicts**: Automatically compare measured values against explicit configured targets without altering raw measurements.
+## 6. Evidence-Based Incident Diagnosis (FR-44, FR-45)
+Correlate application metadata and optional QNX `tracelogger` summaries using transparent rules:
+```sh
+python scripts/blackbox.py diagnose \
+  --app-meta results/qnx_p3/pi_fix_1.json \
+  --trace-json results/qnx_p3/pi_fix_trace_summary.json \
+  --output results/pi_diagnosis.json
+```
+- Detects `RULE_PRIORITY_INVERSION` with supporting evidence, confidence, limitations, and remediation.
+- Explicitly sets `"clock_domains_synchronized": false` (`UNSYNCHRONIZED_DOMAINS_AGGREGATE_CORRELATION`) because `steady_clock` and QNX `cycles_per_sec` do not share a synchronized per-event anchor.
+
+Diagnose the domain-neutral ping capture:
+```sh
+python scripts/blackbox.py diagnose \
+  --blackbox results/ipc_ping_bb.json \
+  --output results/ipc_ping_diagnosis.json
+```
+
+---
+
+## 7. Portable Synthetic Fault Reproduction (FR-46)
+Export a public-safe reproduction package (deterministic LCG synthetic ticks, SHA-256 checksummed, zero private market data):
+```sh
+python scripts/blackbox.py package \
+  --out-dir results/pkg_timeout --events 200 --seed 42 \
+  --fault-type unresponsive --fault-at-tick 5 --fault-delay-ms 120 --ipc-timeout-ms 20
+```
+Replay and verify deterministic fail-closed behavior (`UNKNOWN_OUTCOME`, `position_after: null`):
+```sh
+python scripts/blackbox.py replay results/pkg_timeout \
+  --exe build/host/tradert --out-dir results/replay_timeout
+```
+- `replay` rejects tampered or schema-incompatible packages with exit code `2`.
+- Output explicitly marks `"reproduction_scope": "SYNTHETIC_FAULT_REPRODUCTION"` and `"is_exact_historical_replay": false`, separating deterministic functional checks from nondeterministic latency observations.
+
+---
+
+## 8. Before / After Fix Validation (FR-47)
+Compare multi-repetition before/after runs with strict workload parity, full reason-breakdown matching, optional `--dataset` SHA-256 verification, and optional row-by-row `--before-csv` / `--after-csv` decision-sequence hashing:
+```sh
+python scripts/blackbox.py validate-fix \
+  --before results/qnx_p3/pi_fix_1.json results/qnx_p3/pi_fix_2.json results/qnx_p3/pi_fix_3.json results/qnx_p3/pi_fix_4.json results/qnx_p3/pi_fix_5.json \
+  --after  results/qnx_p3/pi_inh_1.json results/qnx_p3/pi_inh_2.json results/qnx_p3/pi_inh_3.json results/qnx_p3/pi_inh_4.json results/qnx_p3/pi_inh_5.json \
+  --output results/pi_fix_validation.json
+```
+Expected verdict: `FIX_VALIDATED` (`-63.87%` p99, `-99.43%` misses, `+271.26%` throughput). Any config, dataset checksum, or decision-sequence mismatch is rejected with `INVALID_COMPARISON`.
+
+---
+
+## 9. Configuration Advisor & Offline Dashboard (FR-39, FR-26)
+Run the transparent rule-based advisor (no AI):
+```sh
+python scripts/advise_config.py results/evidence_package/host_benchmark_summary.json \
+  --max-p99-us 100 --output results/advisor.json
+```
+Regenerate the standalone 13-section offline dashboard (zero external CDNs, historical quotes redacted):
+```sh
+python tools/report.py \
+  --benchmark-json results/evidence_package/host_benchmark_summary.json \
+  --blackbox-root results --redact-historical-quotes examples/qnx_dashboard.html
+```
+
+---
+
+## 10. Authorized QNX Target Reproduction
+Once runtime authorization is confirmed for your QNX SDP 8.0 target:
+```sh
+python scripts/reproduce.py --mode qnx --qnx-host root@127.0.0.1 --qnx-port 2222 \
+  --out-dir results/qnx_reproduction
+```
+Never distribute QNX OS images, SDK binaries, credentials, or restricted broker market feeds (`data/private/`).
+
+---
+
+## 11. Troubleshooting
+- **`Native QNX IPC is not available on this host`**: Expected on Windows/Linux — use `direct` mode on host or cross-compile with `q++ -V gcc_ntox86_64 -D_QNX_SOURCE` for QNX.
+- **`package integrity check failed` (exit code 2)**: A file inside the incident package was modified or has an unsupported `schema_version`; regenerate via `scripts/blackbox.py package`.
+- **`INVALID_COMPARISON` in `validate-fix`**: Before and after runs differ in risk limits, stress config, dataset SHA-256, or per-row decision sequence; rerun both sides with identical workload parameters.
+- **High variance on QEMU TCG**: Expected under software emulation due to host OS preemption; always run ≥5 interleaved repetitions and report mean ± SD rather than single-run peaks.
