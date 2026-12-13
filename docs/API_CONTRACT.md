@@ -13,5 +13,10 @@ Default illustrative test settings: max order 10 units, abs position 20 units, m
 ## Timing
 Steady clock around synchronous `Transport::submit`. Native request/reply includes scheduling and risk calculation; direct includes call and risk calculation. Excludes input parsing, constructing order, storing audit, file output, external network/exchange. Clock resolution/platform/VM affects precision. Nearest-rank pXX; report all attempts including warm-up (no hidden deletion). Budget miss after processing is not enforcement. Replay repeated at max speed, no original-time delays. No claim of worst-case bound.
 
-## Integration
-Person 2 must not require new columns. Use sample or generated host CSV while Person 1 works on QNX. Native `Order`/`Result` are internal same-binary structs, not a public network protocol. Use current CLI exactly; no REST API.
+## Integration & Benchmark Contract
+Person 2 must not require new CSV columns. Use `data/sample_ticks.csv` (synthetic) or generated host CSVs while Person 1 sets up QNX and real MT5 data. Native `Order`/`Result` are internal same-binary structs, not a public network protocol. Use current CLI exactly; no REST API.
+
+### Minimal Benchmark Input/Output Contract
+- **Input**: Any valid v1 tick CSV (`ts_ms,bid_ticks,ask_ticks`), repeat count, budget (`budget_us`), and source tag (`synthetic|historical`).
+- **Output**: Unmodified v1 event CSVs per mode (`direct.csv`, `native.csv`), validated by `tools/verify_run.py` and rendered by `tools/report.py` (with optional comparison/summary outputs derived solely from v1 CSVs).
+- **QNX Target Benchmark Access**: Person 1 provides Person 2 either (a) SSH/SCP access to the running QNX 8.0 x86_64 QEMU target (host/port and writable directory with `tradert`, `engine_test`, and input CSVs) to run benchmarks directly, or (b) executes Person 2's reproducible benchmark command list on the QNX target and returns the unmodified `direct.csv` and `native.csv` outputs with SHA-256 checksums and `uname -a`.
