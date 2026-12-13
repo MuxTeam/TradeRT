@@ -1,12 +1,17 @@
 # Roadmap — Phase 1 Status & Phase 2 Competitive Sprint
 
-**Baseline**: `main` at `dc4e5a7` (`Merge pull request #4 from MuxTeam/feat/core-data-qnx`).
+**Baseline**: `main` at `a50e0b4` (PR #6 `feat/p2-bench-dashboard` and PR #7 `feat/p2-core-qnx` merged).
 **Submission Deadline**: 2026-12-15 14:00 EST (22:00 Turkey time). Target internal freeze at least 3 hours prior.
 
-## Completed Milestones & Current Blockers
+## Completed Milestones & Current Status
 - **Phase 0 & Phase 0.2 (Done)**: Shared foundation, frozen v1 CSV/CLI contracts, host CI (`ubuntu-latest`, `windows-latest`), and 60/40 ownership merged to `main` (`dec0a3f`).
-- **Phase 1 — Host Core & Historical Data (Done, `dc4e5a7`)**: C++17 engine, QNX native IPC transport (with explicit shutdown & `static_assert`s), configurable `--max-*` risk limits, NASDAQ boundary/overflow unit tests, standalone Windows MinGW build, and 100,000 genuine `US100.cash` (`scale=100`, `FTMO-Demo`) ticks normalized and verified on Windows host (`FILLED=44,415`, `NOTIONAL=27,277`, `QUANTITY=11,312`, `SPREAD=9,512`, `POSITION=7,484`).
-- **Active Blocker (P0)**: QNX SDP 8.0 + QEMU Quick Start Target Image installation requires manual **myQNX** account authentication and non-commercial license activation (QEMU `11.1.0` is already installed on Windows VDS; software emulation `-accel tcg` ready because nested KVM/WHPX is unavailable).
+- **Phase 1 — Host Core & Historical Data (Done, `dc4e5a7`)**: C++17 engine, QNX native IPC, configurable `--max-*` risk limits, standalone Windows MinGW build, and 100,000 genuine `US100.cash` (`scale=100`, `FTMO-Demo`) ticks validated in gitignored `data/private/`.
+- **Phase 2A — Competitive Foundation (Done, `966a48c`)**: FR-15 through FR-32, backward-compatible contracts, 8-experiment matrix, and 60/40 ownership merged.
+- **Phase 2B — Parallel Implementation (Done, `a50e0b4`)**:
+  - Person 1 (`6f52b64`): `FR-08`, `FR-15`–`FR-21`, `FR-30`, `--meta-out` JSON, QNX SDP 8.0 Build 141 + QSTI Build 50 + QEMU 11.1.0 verification, and 13 QNX 8.0.0 target runs (`1,232,000` audited events).
+  - Person 2 (`141c83d`): `tools/verify_run.py` (`FR-32`), `tools/benchmark.py` (`FR-22`–`FR-25`), 13-section offline terminal dashboard (`FR-26`, `FR-27`), `docs/CODELAB.md` (`FR-31`), and `docs/SUBMISSION.md`.
+- **Phase 2C — Technical Integration & Quality Gate (Done, `feat/p2-final-integration`)**: Clean host + QNX rebuild from merged tree, independent audit of all 13 QNX artifacts (`1,232,000` events, 7/7 verdicts PASS), **5× interleaved repeated priority benchmark** (`rr:10` vs `rr:15`, `1,000,000` additional events with full variance reporting), **FR-28 QNX kernel tracing** (`18,273` decoded `tracelogger` events), and public dashboard historical-quote redaction (`--redact-historical-quotes`). `FR-29` (process isolation) deferred to preserve stability.
+- **Remaining (Phase 2D/2E — Person 2 Submission Only)**: Final video recording (<3 min), Devpost submission text/screenshots upload, and final PR merge & CI check.
 
 ## Phase 2 Competitive Sprint (~6 Additional Development Hours)
 

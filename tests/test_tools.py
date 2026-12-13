@@ -150,6 +150,35 @@ class Tools(unittest.TestCase):
             self.assertNotIn('http://', html_out)
             self.assertIn('Simulated execution only', html_out)
 
+    def test_dashboard_redacts_historical_quotes(self):
+        summary = {
+            'target_platforms': ['QNX'],
+            'budgets_us': [1000],
+            'disclosure': 'Simulated execution only.',
+            'comparisons': {},
+            'verdicts': [],
+            'runs': [{
+                'name': 'us100_native', 'csv_file': 'us100_native.csv', 'csv_sha256': '0' * 64,
+                'platform': 'QNX', 'mode': 'native', 'source': 'historical', 'replay_mode': 'fast',
+                'events': 2, 'filled': 2, 'rejected': 0, 'reasons': {'FILLED': 2},
+                'limits': {'profile': 'nasdaq', 'max_position': 20},
+                'scheduling': {'effective_policy': 'rr', 'effective_priority': 10},
+                'kill_switch': {'transitions': []},
+                'submit_latency_us': {'p50': 10, 'p95': 10, 'p99': 10, 'max': 10, 'mean': 10, 'stdev': 0, 'iqr': 0},
+                'queue_delay_us': {'measured': False, 'p99': 0},
+                'throughput_ops_per_sec': 1000,
+                'sla_budgets': {'1000': {'misses': 0, 'compliance_pct': 100.0}},
+                'timeline': [
+                    {'order_id': 1, 'ts_ms': 0, 'bid': 2631714, 'ask': 2631859, 'side': 'BUY', 'result': 'FILLED', 'position': 5, 'latency_us': 10.0},
+                    {'order_id': 2, 'ts_ms': 1, 'bid': 2632000, 'ask': 2632145, 'side': 'SELL', 'result': 'FILLED', 'position': 0, 'latency_us': 10.0},
+                ],
+            }],
+        }
+        redacted = render_dashboard(summary, redact_historical=True)
+        self.assertNotIn('2631714', redacted)
+        self.assertNotIn('2632145', redacted)
+        self.assertIn('"redacted": true', redacted)
+
 
 if __name__ == '__main__':
     unittest.main()
