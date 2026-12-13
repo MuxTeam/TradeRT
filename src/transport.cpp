@@ -4,6 +4,7 @@
 #endif
 #endif
 #include "transport.hpp"
+#include "watchdog_latch.hpp"
 #include <atomic>
 #include <chrono>
 #include <stdexcept>
@@ -88,14 +89,18 @@ class Direct final : public Transport {
     std::int64_t timeout_ms_ = 0;
     std::int64_t next_delay_ms_ = 0;
     std::int64_t next_hang_ms_ = 0;
+    bool hang_after_exec_ = false;
     bool uncertain_halted_ = false;
+    std::string latch_file_;
 public:
     explicit Direct(Limits l, const SchedConfig& sc)
-        : engine_(l, sc.dedup_window), timeout_ms_(sc.ipc_timeout_ms) {
+        : engine_(l, sc.dedup_window), timeout_ms_(sc.ipc_timeout_ms), latch_file_(sc.latch_file) {
         validate_sched_config(sc);
         if (sc.policy != SchedPolicy::Default || sc.priority != -1) {
             throw std::runtime_error("QNX priority scheduling is only supported in native QNX mode");
         }
+        if (sc.initial_position != 0) engine_.restore_position(sc.initial_position);
+        for (auto id : sc.initial_committed_ids) engine_.seed_committed_id(id);
         report_.scope = sched_scope_name(sc.scope);
         report_.fixed_priority = sc.fixed_priority;
         report_.note = "direct mode uses default OS thread scheduling";
@@ -104,12 +109,20 @@ public:
         if (delay_ms < 0 || delay_ms > 5000) throw std::runtime_error("Delay out of bounds (0..5000 ms)");
         next_delay_ms_ = delay_ms;
     }
-    void inject_hang_ms(std::int64_t hang_ms) override {
+    void inject_hang_ms(std::int64_t hang_ms, bool after_exec = false) override {
         if (hang_ms < 0 || hang_ms > 10000) throw std::runtime_error("Hang out of bounds (0..10000 ms)");
         next_hang_ms_ = hang_ms;
+        hang_after_exec_ = after_exec;
     }
     bool uncertain_halted() const noexcept override { return uncertain_halted_; }
     SubmitOutcome submit_checked(const Order& o) override {
+        if (WatchdogLatch::is_halted(latch_file_)) {
+            return SubmitOutcome{
+                Result{Reason::KillSwitch, 0, engine_.position()},
+                OutcomeClass::ServiceUnavailable,
+                "Watchdog safety latch engaged (HALTED_SAFE); order refused fail-closed"
+            };
+        }
         if (uncertain_halted_) {
             return SubmitOutcome{
                 Result{Reason::KillSwitch, 0, engine_.position()},
@@ -117,16 +130,16 @@ public:
                 "Transport halted fail-closed after uncertain outcome"
             };
         }
-        if (next_hang_ms_ > 0) {
+        if (next_hang_ms_ > 0 && !hang_after_exec_) {
             const auto h = next_hang_ms_;
             next_hang_ms_ = 0;
             if (timeout_ms_ > 0 && h > timeout_ms_) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(timeout_ms_));
                 uncertain_halted_ = true;
                 return SubmitOutcome{
-                    Result{Reason::Invalid, 0, engine_.position()},
+                    Result{Reason::Invalid, 0, 0},
                     OutcomeClass::UnknownOutcome,
-                    "Simulated response timeout (" + std::to_string(timeout_ms_) + " ms); fail-closed"
+                    "Simulated timeout before execution (" + std::to_string(timeout_ms_) + " ms); fail-closed"
                 };
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(h));
@@ -137,6 +150,21 @@ public:
             std::this_thread::sleep_for(std::chrono::milliseconds(d));
         }
         auto r = engine_.process(o);
+        if (next_hang_ms_ > 0 && hang_after_exec_) {
+            const auto h = next_hang_ms_;
+            next_hang_ms_ = 0;
+            hang_after_exec_ = false;
+            if (timeout_ms_ > 0 && h > timeout_ms_) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(timeout_ms_));
+                uncertain_halted_ = true;
+                return SubmitOutcome{
+                    Result{Reason::Invalid, 0, 0},
+                    OutcomeClass::UnknownOutcome,
+                    "Simulated timeout after execution before reply (" + std::to_string(timeout_ms_) + " ms); server state unknown; fail-closed"
+                };
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(h));
+        }
         return SubmitOutcome{
             r,
             r.reason == Reason::Filled ? OutcomeClass::ConfirmedExecution : OutcomeClass::ConfirmedRejection,
@@ -236,6 +264,7 @@ class Native final : public Transport {
     SchedReport report_;
     std::int64_t timeout_ms_ = 0;
     bool uncertain_halted_ = false;
+    std::string latch_file_;
     std::atomic<int> obs_prio_min_{999};
     std::atomic<int> obs_prio_max_{-1};
     bool restore_client_ = false;
@@ -347,8 +376,10 @@ class Native final : public Transport {
     }
 public:
     explicit Native(Limits l, const SchedConfig& sc)
-        : engine_(l, sc.dedup_window), timeout_ms_(sc.ipc_timeout_ms) {
+        : engine_(l, sc.dedup_window), timeout_ms_(sc.ipc_timeout_ms), latch_file_(sc.latch_file) {
         validate_sched_config(sc);
+        if (sc.initial_position != 0) engine_.restore_position(sc.initial_position);
+        for (auto id : sc.initial_committed_ids) engine_.seed_committed_id(id);
         // Omit _NTO_CHF_UNBLOCK intentionally: with _NTO_CHF_UNBLOCK, a hung server blocks TimerTimeout
         // until it returns to MsgReceive. Without it, TimerTimeout unblocks the client immediately at
         // ETIMEDOUT and any late server MsgReply receives ESRCH (handled cleanly above).
@@ -393,14 +424,21 @@ public:
         if (timed_msgsend(coid_, req, r, timeout_ms_) < 0)
             throw std::runtime_error("InjectDelay MsgSend failed");
     }
-    void inject_hang_ms(std::int64_t hang_ms) override {
-        IpcRequest req{IpcCmd::InjectHang, Order{0, hang_ms, 0, 0, 0, 0}};
+    void inject_hang_ms(std::int64_t hang_ms, bool after_exec = false) override {
+        IpcRequest req{IpcCmd::InjectHang, Order{after_exec ? 1 : 0, hang_ms, 0, 0, 0, 0}};
         Result r{};
         if (timed_msgsend(coid_, req, r, timeout_ms_) < 0)
             throw std::runtime_error("InjectHang MsgSend failed");
     }
     bool uncertain_halted() const noexcept override { return uncertain_halted_; }
     SubmitOutcome submit_checked(const Order& o) override {
+        if (WatchdogLatch::is_halted(latch_file_)) {
+            return SubmitOutcome{
+                Result{Reason::KillSwitch, 0, 0},
+                OutcomeClass::ServiceUnavailable,
+                "Watchdog safety latch engaged (HALTED_SAFE); order refused fail-closed"
+            };
+        }
         if (uncertain_halted_) {
             return SubmitOutcome{
                 Result{Reason::KillSwitch, 0, 0},
@@ -474,12 +512,14 @@ class NativeProc final : public Transport {
     int coid_ = -1;
     std::int64_t timeout_ms_ = 0;
     bool uncertain_halted_ = false;
+    std::string latch_file_;
     SchedReport report_;
     bool restore_client_ = false;
     int orig_client_pol_ = 0;
     struct sched_param orig_client_param_{};
 public:
-    NativeProc(const std::string& service_name, const SchedConfig& sc) : timeout_ms_(sc.ipc_timeout_ms) {
+    NativeProc(const std::string& service_name, const SchedConfig& sc)
+        : timeout_ms_(sc.ipc_timeout_ms), latch_file_(sc.latch_file) {
         validate_sched_config(sc);
         coid_ = name_open(service_name.c_str(), 0);
         if (coid_ < 0) {
@@ -505,14 +545,21 @@ public:
         if (timed_msgsend(coid_, req, r, timeout_ms_) < 0)
             throw std::runtime_error("InjectDelay failed on risk service");
     }
-    void inject_hang_ms(std::int64_t hang_ms) override {
-        IpcRequest req{IpcCmd::InjectHang, Order{0, hang_ms, 0, 0, 0, 0}};
+    void inject_hang_ms(std::int64_t hang_ms, bool after_exec = false) override {
+        IpcRequest req{IpcCmd::InjectHang, Order{after_exec ? 1 : 0, hang_ms, 0, 0, 0, 0}};
         Result r{};
         if (timed_msgsend(coid_, req, r, timeout_ms_) < 0)
             throw std::runtime_error("InjectHang failed on risk service");
     }
     bool uncertain_halted() const noexcept override { return uncertain_halted_; }
     SubmitOutcome submit_checked(const Order& o) override {
+        if (WatchdogLatch::is_halted(latch_file_)) {
+            return SubmitOutcome{
+                Result{Reason::KillSwitch, 0, 0},
+                OutcomeClass::ServiceUnavailable,
+                "Watchdog safety latch engaged (HALTED_SAFE); order refused fail-closed"
+            };
+        }
         if (uncertain_halted_) {
             return SubmitOutcome{
                 Result{Reason::KillSwitch, 0, 0},

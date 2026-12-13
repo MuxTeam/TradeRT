@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace tradert {
 
@@ -19,6 +20,9 @@ struct SchedConfig {
     bool fixed_priority = false;     // FR-36: opt-in _NTO_CHF_FIXED_PRIORITY (disables QNX priority inheritance)
     std::int64_t ipc_timeout_ms = 0; // FR-35: 0 = disabled; 1..30000 bounded TimerTimeout
     size_t dedup_window = 0;         // FR-37: 0 = disabled; bounded duplicate order_id detection
+    std::string latch_file;          // FR-34: optional durable watchdog safety latch path
+    std::int64_t initial_position = 0; // FR-38: restored verified position from journal
+    std::vector<std::int64_t> initial_committed_ids; // FR-37/38: restored committed order IDs
 };
 
 struct SchedReport {
@@ -78,7 +82,7 @@ public:
     }
     virtual void set_kill_switch(bool active) = 0;
     virtual void inject_delay_ms(std::int64_t delay_ms) { (void)delay_ms; }
-    virtual void inject_hang_ms(std::int64_t hang_ms) { (void)hang_ms; }
+    virtual void inject_hang_ms(std::int64_t hang_ms, bool after_exec = false) { (void)hang_ms; (void)after_exec; }
     virtual bool uncertain_halted() const noexcept { return false; }
     virtual SchedReport sched_report() const = 0;
 };

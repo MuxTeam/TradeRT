@@ -1,6 +1,12 @@
+#ifdef __QNXNTO__
+#ifndef _QNX_SOURCE
+#define _QNX_SOURCE
+#endif
+#endif
 #include "journal.hpp"
 #include "stress.hpp"
 #include "transport.hpp"
+#include "watchdog_latch.hpp"
 #include <chrono>
 #include <cstdio>
 #include <fstream>
@@ -253,17 +259,51 @@ void test_profiles_stress_and_sched() {
         }
     }
 
-    // FR-35: Bounded IPC timeout -> UnknownOutcome -> fail-closed (no retry, blocks further fills)
+    // FR-35: Timeout before execution AND timeout after execution before reply -> UnknownOutcome -> fail-closed
     {
         SchedConfig sc_to{SchedPolicy::Default, -1, SchedScope::Server, false, 20, 0};
         auto tr = make_transport(native_available(), Limits{}, sc_to);
         auto ok = tr->submit_checked(Order{1, 0, 10000, 10002, 5, 1});
         check(ok.outcome == OutcomeClass::ConfirmedExecution && ok.result.position == 5, "pre-timeout fill");
-        tr->inject_hang_ms(120);
+        tr->inject_hang_ms(120, false);
         auto unk = tr->submit_checked(Order{2, 1, 10000, 10002, 5, 1});
-        check(unk.outcome == OutcomeClass::UnknownOutcome && tr->uncertain_halted(), "timeout yields UnknownOutcome + halted");
+        check(unk.outcome == OutcomeClass::UnknownOutcome && tr->uncertain_halted(), "timeout before exec yields UnknownOutcome");
         auto blocked = tr->submit_checked(Order{3, 2, 10000, 10002, 5, 1});
         check(blocked.outcome == OutcomeClass::ServiceUnavailable, "post-timeout blocked fail-closed");
+    }
+    if (!native_available()) {
+        // Host deterministic test for timeout AFTER execution but BEFORE reply
+        SchedConfig sc_to{SchedPolicy::Default, -1, SchedScope::Server, false, 20, 0};
+        auto tr = make_transport(false, Limits{}, sc_to);
+        tr->inject_hang_ms(120, true);
+        auto unk = tr->submit_checked(Order{1, 0, 10000, 10002, 5, 1});
+        check(unk.outcome == OutcomeClass::UnknownOutcome && tr->uncertain_halted(), "timeout after exec yields UnknownOutcome");
+        auto blocked = tr->submit_checked(Order{2, 1, 10000, 10002, 5, 1});
+        check(blocked.outcome == OutcomeClass::ServiceUnavailable, "post-exec timeout blocks further fills");
+    }
+
+    // FR-34: Genuine watchdog latch enforcement across execution & restart (zero fills after halt)
+    {
+        const std::string lpath = "tradert_test_wd.latch";
+        std::remove(lpath.c_str());
+        SchedConfig sc_l{};
+        sc_l.latch_file = lpath;
+        auto tr1 = make_transport(native_available(), Limits{}, sc_l);
+        auto ok = tr1->submit_checked(Order{1, 0, 10000, 10002, 5, 1});
+        check(ok.outcome == OutcomeClass::ConfirmedExecution && ok.result.position == 5, "pre-latch fill");
+        WatchdogLatch::engage(lpath, "watchdog_missed_heartbeats");
+        auto halted = tr1->submit_checked(Order{2, 1, 10000, 10002, 5, 1});
+        check(halted.outcome == OutcomeClass::ServiceUnavailable, "watchdog latch blocks active client");
+        // Even a freshly restarted transport with the same latch file must remain fail-closed
+        auto tr2 = make_transport(native_available(), Limits{}, sc_l);
+        auto still_halted = tr2->submit_checked(Order{3, 2, 10000, 10002, 5, 1});
+        check(still_halted.outcome == OutcomeClass::ServiceUnavailable, "watchdog latch persists across restart");
+        // Explicit authorized recovery clears latch
+        check_throws([&] { WatchdogLatch::authorized_clear(lpath, ""); }, "empty auth clear rejected");
+        WatchdogLatch::authorized_clear(lpath, "operator_verified_recovery");
+        auto resumed = tr2->submit_checked(Order{4, 3, 10000, 10002, 5, 1});
+        check(resumed.outcome == OutcomeClass::ConfirmedExecution, "authorized recovery resumes fills");
+        std::remove(lpath.c_str());
     }
 
     // FR-37: Bounded duplicate order_id prevention
@@ -275,27 +315,42 @@ void test_profiles_stress_and_sched() {
         check(r2.reason == Reason::Duplicate && r2.fill_price == 0 && r2.position == 5, "dedup blocks duplicate");
     }
 
-    // FR-38: Append-only CRC32 journal recovery, corruption fail-closed, and explicit reconciliation
+    // FR-38: Durable write-ahead INTENT/COMMIT/REJECT journal, restart restoration, crash-mid-tx, corruption & write-failure
     {
         const std::string jpath = "tradert_test_journal.tmp";
         std::remove(jpath.c_str());
         {
             StateJournal j(jpath);
+            j.append_intent(1, 1, 5);
             j.append_commit(1, 1, 5, 10002, 5);
-            j.append_commit(2, 1, 5, 10002, 10);
+            j.append_intent(2, 1, 50);
+            j.append_reject(2, "QUANTITY");
+            j.append_intent(3, 1, 5);
+            j.append_commit(3, 1, 5, 10002, 10);
         }
         auto rec = StateJournal::recover(jpath);
-        check(rec.ok && !rec.fail_closed && rec.recovered_position == 10 && rec.committed_entries == 2, "journal clean recover");
+        check(rec.ok && !rec.fail_closed && rec.recovered_position == 10 && rec.committed_entries == 2, "journal clean INTENT/COMMIT/REJECT recover");
 
-        // Append UNCERTAIN -> must fail closed until explicit reconciliation
+        // Verify durable startup restoration into Engine (position + durable duplicate prevention across restart!)
+        SchedConfig sc_rec{};
+        sc_rec.dedup_window = 64;
+        sc_rec.initial_position = rec.recovered_position;
+        sc_rec.initial_committed_ids.assign(rec.committed_ids.begin(), rec.committed_ids.end());
+        auto restored = make_transport(false, Limits{}, sc_rec);
+        auto dup_after_restart = restored->submit(Order{1, 10, 10000, 10002, 5, 1});
+        check(dup_after_restart.reason == Reason::Duplicate && dup_after_restart.position == 10, "durable dedup blocks id=1 after restart");
+        auto next_fill = restored->submit(Order{4, 11, 10000, 10002, 5, 1});
+        check(next_fill.reason == Reason::Filled && next_fill.position == 15, "restored position continues from 10 -> 15");
+
+        // Crash right after INTENT (before COMMIT/REJECT) -> must fail closed!
         {
             StateJournal j(jpath);
-            j.append_uncertain(3);
+            j.append_intent(5, 1, 5);
         }
-        auto rec_u = StateJournal::recover(jpath);
-        check(!rec_u.ok && rec_u.fail_closed && rec_u.has_uncertain, "journal uncertain fails closed");
+        auto rec_crash = StateJournal::recover(jpath);
+        check(!rec_crash.ok && rec_crash.fail_closed && rec_crash.has_uncertain && rec_crash.pending_intent_id == 5, "unresolved INTENT fails closed");
 
-        // Explicit reconciliation clears uncertain flag
+        // Explicit reconciliation clears unresolved intent
         {
             StateJournal j(jpath);
             j.append_reconciled(10, "operator_verified");
@@ -303,14 +358,17 @@ void test_profiles_stress_and_sched() {
         auto rec_ok = StateJournal::recover(jpath);
         check(rec_ok.ok && !rec_ok.fail_closed && rec_ok.recovered_position == 10, "journal explicit reconcile");
 
-        // Corrupt line -> must fail closed
+        // Corrupt/truncated line -> must fail closed
         {
             std::ofstream bad(jpath, std::ios::app);
-            bad << "COMMIT 4 1 5 10002 15 deadbeef\n";
+            bad << "COMMIT 6 1 5 10002 15 deadbeef\n";
         }
         auto rec_bad = StateJournal::recover(jpath);
         check(!rec_bad.ok && rec_bad.fail_closed && rec_bad.has_corruption, "journal corruption fails closed");
         std::remove(jpath.c_str());
+
+        // Unwritable journal path -> throws cleanly
+        check_throws([] { StateJournal j("/nonexistent_dir_tradert_xyz/j.log"); }, "unwritable journal fails closed");
     }
 }
 

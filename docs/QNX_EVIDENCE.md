@@ -104,7 +104,18 @@ Captured 1-second traces via `/system/bin/tracelogger` on instrumented kernel `p
 - **FR-33 & FR-35 Bounded `TimerTimeout` & Fail-Closed Protection**: On QNX native IPC (`--fault-type unresponsive --fault-at-tick 5 --fault-delay-ms 150 --ipc-timeout-ms 30`), `TimerTimeout` unblocked cleanly at `31 ms` (`ETIMEDOUT`), classified `UNKNOWN_OUTCOME`, preserved position (`20 -> 20`), refused retry, and halted fail-closed (`qnx_fault_timeout.json`).
 - **FR-40 Domain-Neutral IPC Demo (`ipc_ping_demo --native`)**: `5,000` native QNX pings completed with `p50=17.121 µs`, `p99=106.337 µs`, `0` misses.
 
-## 2F. Compliance & Licensing Audit
+## 2F. Phase 3.1 Production Hardening & Person 2 Machine-Readable Output Contracts
+All Phase 3.1 hardening changes are implemented, host-integration verified (`scripts/reproduce.py --mode host`), and QNX cross-compiled (`q++ -V gcc_ntox86_64`); new QNX runtime execution is held pending explicit runtime license authorization:
+- **Watchdog Enforcement (`--latch-file`, `--watchdog-timeout-ms`)**: `tradert_watchdog` writes an atomic synced `HALTED_SAFE` latch and sends `KillSwitchOn`; `tradert_riskd` and `tradert` fail closed on latch presence or lost watchdog heartbeats, persisting across restarts until explicit authorized clear.
+- **Durable Write-Ahead Journal (`--journal`, `--reconcile-pos`)**: Persists `INTENT` (synced via `fsync`/`_commit`) before execution, followed by `COMMIT`/`REJECT`/`UNCERTAIN`; startup recovery restores verified position & committed IDs (durable duplicate prevention across restarts) and fails closed on unresolved `INTENT`, `UNCERTAIN`, or CRC corruption unless explicitly reconciled.
+- **Honest Unknown Execution Outcome (`--fault-out`)**: On `UNKNOWN_OUTCOME` (`TimerTimeout` / hang), emits `"position_after": null`, `"position_state": "UNKNOWN_SERVER_STATE"`, `"position_preserved": false`, `"halted_fail_closed": true`.
+- **Machine-Readable Outputs for Person 2 (gitignored `results/`)**:
+  - Priority inheritance: `results/qnx_p3/pi_inh_*.json`, `pi_fix_*.json`, `pi_inh_trace_summary.json`, `pi_fix_trace_summary.json`
+  - Watchdog & fail-closed timeout: `results/qnx_p3/wd_fault.json`, `results/evidence_package/fault_unresponsive.json`, `results/evidence_package/latch_blocked.json`
+  - Advisor & reproduction manifest: `results/p3_qnx_advisor.json`, `results/evidence_package/manifest.json`
+  - Cross-process IPC & kernel traces: `results/qnx_p2d/proc_100k.json`, `results/qnx_p2d/trace_def_summary.json`, `results/qnx_p2d/trace_both_summary.json`
+
+## 2G. Compliance & Licensing Audit
 - **Git History Quote Audit**: Commit `141c83d` (`4ed2991` on `main`) committed `examples/qnx_dashboard.html` containing `3,311` downsampled raw `US100.cash` bid/ask entries (`26xxxxx`) prior to redaction in `bd34ded` (`0` entries). Shared history was **not** rewritten unilaterally; remediation requires either (a) coordinated `git filter-repo` history rewrite + force-push + GitHub cache purge, or (b) written broker redistribution confirmation.
 - **QNX License Scope**: Local installation uses a non-commercial QNX Everywhere SDP 8.0 license (`%USERPROFILE%\.qnx\license\licenses`, `product-type 12`), which permits local development, evaluation, and non-commercial hackathon demonstration, and prohibits commercial deployment or redistribution of QNX SDK binaries or OS images (none are committed to Git).
 

@@ -3,6 +3,7 @@
 #define _QNX_SOURCE
 #endif
 #include "transport.hpp"
+#include "watchdog_latch.hpp"
 #include <atomic>
 #include <cerrno>
 #include <chrono>
@@ -38,6 +39,8 @@ int main(int argc, char** argv) {
         SchedPolicy sched_pol = SchedPolicy::Default;
         int sched_prio = -1;
         size_t dedup_window = 0;
+        std::string latch_file;
+        std::int64_t watchdog_timeout_ms = 0;
 
         for (int i = 1; i < argc; ++i) {
             std::string arg = argv[i];
@@ -60,6 +63,8 @@ int main(int argc, char** argv) {
             else if (key == "--sched-policy") sched_pol = parse_sched_policy(val);
             else if (key == "--sched-priority") sched_prio = static_cast<int>(parse_int(val));
             else if (key == "--dedup-window") dedup_window = static_cast<size_t>(parse_int(val));
+            else if (key == "--latch-file") latch_file = val;
+            else if (key == "--watchdog-timeout-ms") watchdog_timeout_ms = parse_int(val);
             else throw std::runtime_error("Unknown option: " + key);
         }
 
@@ -84,6 +89,8 @@ int main(int argc, char** argv) {
         Engine engine(limits, dedup_window);
         std::int64_t pending_delay_ms = 0;
         std::int64_t pending_hang_ms = 0;
+        auto last_hb = std::chrono::steady_clock::now();
+        bool hb_seen = false;
         std::cout << "tradert_riskd READY service=" << service_name
                   << " limits=" << limits.max_order << "/" << limits.max_position
                   << "/" << limits.max_spread << "/" << limits.max_notional << std::endl;
@@ -109,6 +116,8 @@ int main(int argc, char** argv) {
                 break;
             }
             if (req.cmd == IpcCmd::Heartbeat) {
+                last_hb = std::chrono::steady_clock::now();
+                hb_seen = true;
                 if (pending_hang_ms > 0) {
                     auto h = pending_hang_ms;
                     pending_hang_ms = 0;
@@ -151,6 +160,17 @@ int main(int argc, char** argv) {
                 auto d = pending_delay_ms;
                 pending_delay_ms = 0;
                 std::this_thread::sleep_for(std::chrono::milliseconds(d));
+            }
+            // Enforce watchdog latch and self-halt if watchdog heartbeats ceased
+            if (WatchdogLatch::is_halted(latch_file)) {
+                engine.activate_kill_switch();
+            } else if (watchdog_timeout_ms > 0 && hb_seen) {
+                auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - last_hb).count();
+                if (elapsed > watchdog_timeout_ms) {
+                    engine.activate_kill_switch();
+                    if (!latch_file.empty()) WatchdogLatch::engage(latch_file, "watchdog_heartbeat_lost");
+                }
             }
             auto result = engine.process(req.order);
             MsgReply(rcvid, 0, &result, sizeof(result));
