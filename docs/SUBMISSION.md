@@ -12,6 +12,10 @@ Official site: https://qnx.devpost.com/ | Rules: https://qnx.devpost.com/rules |
 - [ ] Public YouTube demo video (<3 minutes, no unlicensed music or third-party marks) recorded and linked.
 - [ ] Devpost project text, screenshots, repo URL, Codelab link, and video URL submitted before deadline.
 
+### Open Compliance Blockers (Require Explicit Maintainer Action Before Public Finalization)
+1. **Historical Market Data in Earlier Git History (`141c83d`)**: Commit `141c83d` (merged via `4ed2991`) committed `examples/qnx_dashboard.html` containing `3,311` downsampled `US100.cash` (`FTMO-Demo`) bid/ask price entries. Current `examples/qnx_dashboard.html` is redacted (`0` raw prices), but earlier Git objects remain reachable until the maintainer either (a) explicitly authorizes a coordinated `git filter-repo` history cleanup + force-push + GitHub cache purge, or (b) secures written broker redistribution permission.
+2. **QNX Non-Commercial Runtime License Scope**: Local QNX SDP 8.0 Build 141 and QSTI QEMU Build 50 are activated under a non-commercial QNX Everywhere license (`product-type 12`). Maintainer must confirm that the intended hackathon/VDS runtime environment complies with all accepted QNX Everywhere license terms before any further QNX target deployment; no further QNX runtime experiments are performed in Phase 2E.
+
 ---
 
 ## Devpost Project Description (English)
