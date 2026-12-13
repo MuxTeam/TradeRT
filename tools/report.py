@@ -317,7 +317,7 @@ section h2{{margin:0 0 10px;font:700 16px var(--sans);color:#f8fafc;display:flex
 .grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(165px,1fr));gap:10px;margin:10px 0}}
 .two{{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:14px}}
 .kpi{{background:var(--panel2);border:1px solid var(--border);border-radius:6px;padding:12px}}
-.kpi small{{display:block;color:var(--muted);font-size:11.5px;text-transform:uppercase;letter-spacing:.04em}}
+.kpi small{{display:block;color:var(--muted);font-size:11.5px;letter-spacing:.03em}}
 .kpi strong{{display:block;font:700 20px var(--mono);margin-top:4px;color:#f8fafc}}
 .kpi .sub{{font:11.5px var(--mono);color:var(--muted);margin-top:2px}}
 .barrow{{display:grid;grid-template-columns:190px 1fr 110px;gap:8px;align-items:center;margin:7px 0;font:12.5px var(--mono)}}

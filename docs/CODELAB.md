@@ -15,10 +15,10 @@ This hands-on English tutorial walks QNX developers through building **TradeRT B
 ## 1. Prerequisites & QNX SDP 8.0 Setup
 1. **Host tools (required for public-safe host reproduction)**: CMake ≥ 3.16, C++17 compiler (`g++`, `clang++`, or MinGW-w64), Python 3.9+ (stdlib only), Git.
 2. **Optional QNX target tools (for authorized QNX reproduction)**:
-   - Register for a non-commercial **QNX Everywhere** license and install **QNX SDP 8.0** (e.g., `~/qnx800` on Linux or `C:\Users\Administrator\qnx800` on Windows) plus **QEMU** (`qemu-system-x86_64`).
+   - Register for a non-commercial **QNX Everywhere** license and install **QNX SDP 8.0** (e.g., `~/qnx800` on Linux or `%USERPROFILE%\qnx800` on Windows) plus **QEMU** (`qemu-system-x86_64`).
    - Initialize the environment and confirm `q++`:
      ```sh
-     source ~/qnx800/qnxsdp-env.sh   # Windows: call C:\Users\Administrator\qnx800\qnxsdp-env.bat
+     source ~/qnx800/qnxsdp-env.sh   # Windows: call %USERPROFILE%\qnx800\qnxsdp-env.bat
      q++ -V                          # Expect: 12.2.0,gcc_ntox86_64
      ```
    - Verify your intended runtime environment complies with your accepted QNX license before booting any target image.
