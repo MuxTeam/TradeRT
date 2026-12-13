@@ -1,15 +1,18 @@
 # TradeRT — Real-Time Order Path Benchmark & Financial Infrastructure Lab for QNX 8.0
 
-**Phase 1 Host Baseline Merged (`dc4e5a7`) | Phase 2 Competitive Laboratory Planned | QNX 8.0 Target Pending | Simulation Only**
+**Phase 2C Integrated & QNX 8.0.0 Target Verified (`a50e0b4`) | 31/32 FRs Implemented (`FR-29` Deferred P2) | Simulation Only**
 
-TradeRT replays synthetic and historical market quotes through a deterministic C++17 pre-trade risk engine to benchmark a QNX-native synchronous message-passing order path (`ChannelCreate`/`ConnectAttach`/`MsgSend`/`MsgReceive`/`MsgReply`) against a portable direct control path. Phase 2 extends TradeRT into a reproducible financial infrastructure testing laboratory covering controlled CPU stress, QNX real-time scheduling, paced/burst/crisis replay, emergency kill-switch controls, multi-budget SLA analysis, and an offline financial-terminal dashboard.
+TradeRT replays synthetic and historical market quotes through a deterministic C++17 pre-trade risk engine to benchmark a QNX-native synchronous message-passing order path (`ChannelCreate`/`ConnectAttach`/`MsgSend`/`MsgReceive`/`MsgReply`) against a portable direct control path. It includes bounded CPU stress generation, QNX real-time scheduling experiments, paced/burst/crisis replay, emergency kill-switch & recovery controls, multi-budget SLA analysis, an independent audit verifier, a 13-section standalone offline financial-terminal dashboard, QNX kernel tracing (`tracelogger`), and an English QNX Codelab.
 
 No live brokerage, strategy profitability, AI, databases, cloud backend, exchange matching book, or hard-real-time guarantee from QEMU.
 
 ## Implementation Status
-- **Implemented & Host-Tested (Phase 1, `dc4e5a7`)**: C++17 integer risk engine (`FR-01`–`FR-07`, `FR-09`–`FR-12`, `FR-14`), QNX native IPC code with safe shutdown & layout `static_assert`s, configurable `--max-*` risk limits, standalone Windows MinGW build, 100,000 genuine `US100.cash` (`scale=100`, `FTMO-Demo`) ticks validated locally in gitignored `data/private/`, and passing Linux/Windows CI.
-- **Pending / Blocked (P0)**: QNX SDP 8.0 cross-build and x86_64 QEMU target execution (`FR-08`, `FR-13`) awaiting manual myQNX authentication & non-commercial license activation (QEMU `11.1.0` installed on Windows VDS; software emulation `-accel tcg` ready).
-- **Planned (Phase 2, `FR-15`–`FR-32`)**: Bounded CPU stress generator, QNX priority scheduling (`SCHED_FIFO`/`SCHED_RR`), timestamp-paced & burst/crisis replay, emergency kill switch & controlled recovery, risk scenario lab, 8-experiment benchmark matrix (`tools/benchmark.py`), 13-section offline financial-terminal dashboard, automatic PASS/FAIL verdicts, English QNX Codelab (`docs/CODELAB.md`), and optional P2 kernel tracing / separate-process risk service.
+- **Implemented & Verified on Host + QNX 8.0.0 x86_64 (`FR-01`–`FR-28`, `FR-30`–`FR-32`)**:
+  - C++17 integer risk engine, QNX native IPC (`ChannelCreate`/`ConnectAttach`/`MsgSend`/`MsgReceive`/`MsgReply`), bounded CPU stress (`FR-15`), QNX `SCHED_FIFO`/`SCHED_RR` scheduling (`FR-16`), paced/burst/crisis replay (`FR-17`, `FR-18`, `FR-30`), emergency kill switch & recovery (`FR-19`, `FR-20`), risk profiles (`FR-21`), and `--meta-out` JSON.
+  - Verified on licensed **QNX SDP 8.0 Stable Build 141** (`q++ 12.2.0,gcc_ntox86_64`) and **QNX 8.0.0 x86_64** under QEMU 11.1.0 TCG: `./engine_test` PASS, 13 controlled runs (`1,232,000` audited events, 7/7 verdicts PASS), 5× interleaved priority benchmark (`1,000,000` additional events documenting QEMU TCG variance honestly), and `tracelogger`/`traceprinter` kernel trace (`FR-28`, `18,273` decoded events). See [docs/QNX_EVIDENCE.md](docs/QNX_EVIDENCE.md).
+  - Python stdlib benchmark suite (`tools/benchmark.py`), independent verifier (`tools/verify_run.py`), 13-section offline dashboard (`tools/report.py`, public redacted artifact [examples/qnx_dashboard.html](examples/qnx_dashboard.html)), and English QNX Codelab ([docs/CODELAB.md](docs/CODELAB.md)).
+- **Deferred (Optional P2)**: `FR-29` (separate-process risk service isolation) intentionally omitted to preserve stability.
+- **Remaining Before Submission**: Demo video recording (<3 min) and Devpost upload (Person 2, [docs/SUBMISSION.md](docs/SUBMISSION.md)).
 
 ## Quick Start — Portable Host (C++17, CMake, Python 3)
 Run `python scripts/verify_host.py` (or `python3` on Linux) for a complete build, C++ `ctest`, Python `unittest`, replay, independent risk audit, deterministic comparison, native-on-host refusal check, and offline HTML report (`build/host/verification/report.html`).

@@ -56,12 +56,27 @@ All outputs stored unmodified in gitignored `results/qnx_verified/` (both `.csv`
 | `us100_native_200k` | `native` | `fast` | 200,000 | 88,830 | 0 | 7 | 18.23 | 49.36 | 102.01 | 3,708.96 | 41,239 | `rr:10` | `0 / 0` | n/a (`fast`) |
 
 ### Key Verified Findings
-- **100% Deterministic Equivalence**:
+- **100% Deterministic Equivalence (1,232,000 Audited Baseline Events across 13 Runs)**:
   - `python tools/verify_run.py results/qnx_verified/syn_native.csv --compare results/qnx_verified/syn_direct.csv` -> `Verified 16000 events / Equivalent workload and decisions: 16000 events`.
+  - `python tools/benchmark.py analyze --input-dir results/qnx_verified --output results/p2c_qnx_audit.json` -> `13/13` verified (`32,000` synthetic + `1,000,000` across ten 100k `US100.cash` runs + `200,000` multi-repeat = **`1,232,000`** events), **7/7 verdicts PASS**.
   - Independent row-by-row audit verified 100% exact decision & position match across `us100_direct`, `us100_native`, `us100_native_stress_def`, `us100_native_stress_rr15`, `us100_paced_native`, and `us100_burst_native` (`FILLED=44,415`, `NOTIONAL=27,277`, `QUANTITY=11,312`, `SPREAD=9,512`, `POSITION=7,484`), matching the Windows host reference distribution exactly.
   - Crisis direct vs native (`--kill-at-tick 30000 --recover-at-tick 60000`): 100% identical (`FILLED=23,867`, `KILL_SWITCH=30,000`, zero position mutation during active kill switch, clean recovery at tick `60,000`).
   - 200,000-event `repeat=2` native run verified clean position reset across repeats (`FILLED=88,830`).
-- **QNX Priority Scheduling Impact Under Contention (Exp 3 vs Exp 4)**: Under identical 2-worker 80% CPU stress on 2-vCPU QNX 8.0.0, elevating the native IPC server thread from default `rr:10` to `rr:15` reduced submit `p99` from `1,225.16 us` to `277.52 us`, `max` from `24,355.99 us` to `8,139.85 us`, and budget misses from `1,097` to `722`, while increasing wall-clock throughput from `17,142` to `26,368 ops/s`.
+
+## 2B. Phase 2C — 5× Interleaved Repeated Priority Benchmark & Run-to-Run Variability (1,000,000 Additional Events)
+To eliminate single-shot bias, Default (`rr:10`) and Elevated (`rr:15`) native IPC were executed **5 times each in interleaved order** (`def_1, rr15_1, ..., def_5, rr15_5`) on 100,000 `US100.cash` ticks under identical 2-worker 80% CPU stress (`--stress-workers 2 --stress-intensity 80 --stress-duration-ms 30000`):
+
+| Config (5 Interleaved Reps) | Effective Sched | p50 (µs) mean ± sd | p95 (µs) mean ± sd | p99 (µs) mean ± sd (min..max) | Max (µs) mean ± sd | Misses (>1000 µs) mean ± sd (min..max) | Throughput (ops/s) mean ± sd | Stress Duration (ms) mean ± sd |
+|---|---|---|---|---|---|---|---|---|
+| Default (`rep_def_1..5`) | `rr:10` (`applied=False`) | 11.55 ± 0.27 | 39.69 ± 5.09 | 336.10 ± 362.56 (144.83..982.05) | 7,743.30 ± 1,142.77 | 741.00 ± 150.06 (615..980) | 26,465 ± 3,722 | 3,848 ± 591 (`5.22M` iters) |
+| Elevated (`rep_rr15_1..5`) | `rr:15` (`applied=True`) | 11.85 ± 0.55 | 42.44 ± 5.46 | 631.20 ± 480.22 (166.88..1,265.86) | 18,907.66 ± 15,437.80 | 859.00 ± 197.09 (656..1,110) | 23,349 ± 4,480 | 4,409 ± 810 (`5.87M` iters) |
+
+- **Honest Technical Finding**: While the initial single-shot run showed lower `p99` for `rr:15` (`277.52 µs` vs `1,225.16 µs`), **5 interleaved repetitions reveal substantial run-to-run overlap** with no consistent latency advantage under QEMU TCG. Two root causes explain this: (1) elevating only the server thread (`Native::serve` at `rr:15`) leaves the synchronous client thread (`main` calling `MsgSend`) at default priority `10` contending with the 2 stress workers on reply wakeup; (2) QEMU 11.1.0 software emulation (`-accel tcg`) inside a VMware guest introduces millisecond-scale host scheduling jitter (`max 6–43 ms`) that swamps single-tier priority differences. This reinforces why QEMU TCG must never be used to claim hard-real-time guarantees.
+
+## 2C. Optional FR-28 — QNX Kernel Tracing Verification (`tracelogger` / `traceprinter`)
+- **Capture**: `/system/bin/tracelogger -s 1 -f /tmp/tradert/qnx_trace.kev` executed concurrently with stressed `tradert` native IPC (`--sched-policy rr --sched-priority 15 --stress-workers 2 --stress-intensity 80`) on instrumented kernel `procnto-smp-instr` (`QNX 8.0.0`, `TRACE_CPU_NUM:: 2`, `TRACE_CYCLES_PER_SEC:: 3394593808`).
+- **Decoded Output** (`traceprinter -f results/qnx_repeat5/qnx_trace.kev -o results/qnx_repeat5/qnx_trace.txt`, gitignored): `301,199`-byte trace decoded into **`18,273` kernel event lines**, confirming genuine QNX microkernel IPC and scheduler activity (`THREAD`: `8,386`, `THRUNNING`: `3,246`, `READY`: `2,713`, `REPLY`: `2,031`, `RECEIVE`: `1,748`, `SEND`: `1,553`, `INTR`: `1,415`).
+- **FR-29 Assessment (Process Isolation)**: Explicitly **deferred** per Phase 2C guidance to avoid destabilizing the verified single-binary architecture and frozen contracts.
 
 ## 3. Person 2 Handoff Package & SHA-256 Checksums
 All private/untracked handoff artifacts are ready locally (gitignored) for out-of-band transfer to Person 2:
