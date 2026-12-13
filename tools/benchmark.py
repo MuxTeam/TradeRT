@@ -1,0 +1,378 @@
+"""TradeRT competitive benchmark runner, statistical analyzer, and PASS/FAIL verdict engine (FR-22..25, FR-32)."""
+import argparse
+import csv
+import hashlib
+import json
+import math
+import platform
+import statistics
+import subprocess
+import sys
+from collections import Counter
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import verify_run
+
+DEFAULT_BUDGETS_US = [50, 100, 250, 500, 1000]
+
+
+def nearest_rank(sorted_vals, pct):
+    if not sorted_vals:
+        return 0.0
+    idx = max(0, math.ceil(len(sorted_vals) * pct) - 1)
+    return sorted_vals[min(idx, len(sorted_vals) - 1)]
+
+
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        for chunk in iter(lambda: f.read(65536), b''):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def analyze_run(csv_path, meta_path=None, budgets_us=None):
+    budgets_us = budgets_us or DEFAULT_BUDGETS_US
+    rows = verify_run.load(csv_path)
+    meta = verify_run.load_meta(meta_path) if meta_path and Path(meta_path).exists() else None
+
+    if meta is not None:
+        lim = meta['limits']
+        ks = meta['kill_switch']
+        verify_run.verify(
+            rows,
+            max_order=int(lim['max_order']),
+            max_position=int(lim['max_position']),
+            max_spread=int(lim['max_spread']),
+            max_notional=int(lim['max_notional']),
+            kill_at_tick=int(ks['kill_at_tick']),
+            recover_at_tick=int(ks['recover_at_tick']),
+        )
+        verify_run.verify_meta(meta, rows)
+    else:
+        verify_run.verify(rows)
+
+    lat_us = sorted(int(r['latency_ns']) / 1000.0 for r in rows)
+    n = len(lat_us)
+    reasons = Counter(r['result'] for r in rows)
+    p25 = nearest_rank(lat_us, 0.25)
+    p50 = nearest_rank(lat_us, 0.50)
+    p75 = nearest_rank(lat_us, 0.75)
+    p95 = nearest_rank(lat_us, 0.95)
+    p99 = nearest_rank(lat_us, 0.99)
+    mean_us = statistics.fmean(lat_us)
+    stdev_us = statistics.pstdev(lat_us) if n > 1 else 0.0
+
+    sla = {}
+    for b in budgets_us:
+        b_ns = int(b) * 1000
+        misses = sum(1 for r in rows if int(r['latency_ns']) > b_ns)
+        sla[str(b)] = {
+            'budget_us': int(b),
+            'misses': misses,
+            'compliance_pct': round(100.0 * (n - misses) / n, 4),
+        }
+
+    # Downsampled position & price series for compact offline dashboard visualization
+    step = max(1, n // 300)
+    timeline = []
+    for i in range(0, n, step):
+        r = rows[i]
+        timeline.append({
+            'order_id': int(r['order_id']),
+            'ts_ms': int(r['ts_ms']),
+            'bid': int(r['bid_ticks']),
+            'ask': int(r['ask_ticks']),
+            'side': r['side'],
+            'result': r['result'],
+            'position': int(r['position']),
+            'latency_us': round(int(r['latency_ns']) / 1000.0, 3),
+        })
+
+    first = rows[0]
+    summary = meta['summary'] if meta else {}
+    sched = meta['scheduling'] if meta else {
+        'requested_policy': 'default', 'requested_priority': -1,
+        'effective_policy': 'default', 'effective_priority': -1,
+        'applied': False, 'note': 'no metadata sidecar',
+    }
+    stress = meta['stress'] if meta else {
+        'workers': 0, 'intensity': 0, 'duration_ms': 0, 'elapsed_ms': 0, 'iterations': 0,
+    }
+    qd = meta['queue_delay_ns'] if meta else {'measured': False, 'p50': 0, 'p95': 0, 'p99': 0, 'max': 0, 'mean': 0}
+    ks_info = meta['kill_switch'] if meta else {'kill_at_tick': -1, 'recover_at_tick': -1, 'transitions': []}
+    limits_info = meta['limits'] if meta else dict(profile='default', **verify_run.PROFILES['default'])
+
+    return {
+        'name': Path(csv_path).stem,
+        'csv_file': Path(csv_path).name,
+        'csv_sha256': sha256_file(csv_path),
+        'meta_file': Path(meta_path).name if meta_path and Path(meta_path).exists() else None,
+        'verified': True,
+        'platform': first['platform'],
+        'mode': first['mode'],
+        'source': first['source'],
+        'replay_mode': meta['replay_mode'] if meta else 'fast',
+        'budget_us': int(first['budget_us']),
+        'events': n,
+        'filled': reasons['FILLED'],
+        'rejected': n - reasons['FILLED'],
+        'reasons': dict(reasons),
+        'limits': limits_info,
+        'scheduling': sched,
+        'stress': stress,
+        'kill_switch': ks_info,
+        'submit_latency_us': {
+            'p25': round(p25, 3),
+            'p50': round(p50, 3),
+            'p75': round(p75, 3),
+            'p95': round(p95, 3),
+            'p99': round(p99, 3),
+            'max': round(lat_us[-1], 3),
+            'mean': round(mean_us, 3),
+            'stdev': round(stdev_us, 3),
+            'iqr': round(p75 - p25, 3),
+        },
+        'wall_clock_ms': summary.get('wall_clock_ms'),
+        'throughput_ops_per_sec': summary.get('throughput_ops_per_sec'),
+        'queue_delay_us': {
+            'measured': bool(qd.get('measured', False)),
+            'p50': round(qd.get('p50', 0) / 1000.0, 3),
+            'p95': round(qd.get('p95', 0) / 1000.0, 3),
+            'p99': round(qd.get('p99', 0) / 1000.0, 3),
+            'max': round(qd.get('max', 0) / 1000.0, 3),
+            'mean': round(qd.get('mean', 0) / 1000.0, 3),
+        },
+        'sla_budgets': sla,
+        'timeline': timeline,
+    }
+
+
+def build_comparisons_and_verdicts(runs_by_name, raw_rows_by_name, target_p99_us=1000.0, min_sla_pct=99.0):
+    comparisons = {}
+    verdicts = []
+
+    def check_equiv(a_name, b_name, label):
+        if a_name in raw_rows_by_name and b_name in raw_rows_by_name:
+            a, b = raw_rows_by_name[a_name], raw_rows_by_name[b_name]
+            same = len(a) == len(b) and all(
+                all(x[k] == y[k] for k in verify_run.DETERMINISTIC) for x, y in zip(a, b)
+            )
+            verdicts.append({
+                'id': f'equiv_{label}',
+                'name': f'Deterministic equivalence: {a_name} vs {b_name}',
+                'target': '100% identical risk decisions & positions',
+                'measured': f'{len(a)}/{len(b)} rows identical' if same else 'MISMATCH',
+                'status': 'PASS' if same else 'FAIL',
+            })
+            return same
+        return None
+
+    # 1. All runs audited
+    all_verified = bool(runs_by_name) and all(r['verified'] for r in runs_by_name.values())
+    verdicts.append({
+        'id': 'audit_all',
+        'name': 'Independent invariant & metadata audit (FR-32)',
+        'target': 'All runs pass CSV & metadata JSON checks',
+        'measured': f'{sum(r["verified"] for r in runs_by_name.values())}/{len(runs_by_name)} verified',
+        'status': 'PASS' if all_verified else 'FAIL',
+    })
+
+    # 2. Direct vs Native equivalence checks
+    check_equiv('syn_direct', 'syn_native', 'synthetic')
+    check_equiv('us100_direct', 'us100_native', 'nasdaq_100k')
+    check_equiv('us100_crisis_direct', 'us100_crisis_native', 'crisis_kill_switch')
+
+    # 3. Direct vs Native comparison metrics
+    if 'us100_direct' in runs_by_name and 'us100_native' in runs_by_name:
+        d, n = runs_by_name['us100_direct'], runs_by_name['us100_native']
+        comparisons['direct_vs_native'] = {
+            'direct': d['name'], 'native': n['name'],
+            'direct_p99_us': d['submit_latency_us']['p99'],
+            'native_p99_us': n['submit_latency_us']['p99'],
+            'ipc_overhead_p50_us': round(n['submit_latency_us']['p50'] - d['submit_latency_us']['p50'], 3),
+            'ipc_overhead_p99_us': round(n['submit_latency_us']['p99'] - d['submit_latency_us']['p99'], 3),
+        }
+        p99_ok = n['submit_latency_us']['p99'] <= target_p99_us
+        sla_1000 = n['sla_budgets'].get('1000', {}).get('compliance_pct', 0.0)
+        verdicts.append({
+            'id': 'idle_native_sla',
+            'name': 'Idle QNX native 100k NASDAQ p99 & 1000us SLA',
+            'target': f'p99 <= {target_p99_us:.0f} us and compliance >= {min_sla_pct:.1f}%',
+            'measured': f"p99={n['submit_latency_us']['p99']} us, compliance={sla_1000:.3f}%",
+            'status': 'PASS' if (p99_ok and sla_1000 >= min_sla_pct) else 'FAIL',
+        })
+
+    # 4. Idle vs Stressed CPU comparison
+    if 'us100_native' in runs_by_name and 'us100_native_stress_def' in runs_by_name:
+        idle, st = runs_by_name['us100_native'], runs_by_name['us100_native_stress_def']
+        comparisons['idle_vs_stressed'] = {
+            'idle': idle['name'], 'stressed': st['name'],
+            'idle_p99_us': idle['submit_latency_us']['p99'],
+            'stressed_p99_us': st['submit_latency_us']['p99'],
+            'p99_delta_us': round(st['submit_latency_us']['p99'] - idle['submit_latency_us']['p99'], 3),
+            'idle_misses_1000': idle['sla_budgets'].get('1000', {}).get('misses', 0),
+            'stressed_misses_1000': st['sla_budgets'].get('1000', {}).get('misses', 0),
+        }
+
+    # 5. Default vs Elevated QNX Scheduling Priority comparison (honest measured delta)
+    if 'us100_native_stress_def' in runs_by_name and 'us100_native_stress_rr15' in runs_by_name:
+        lo, hi = runs_by_name['us100_native_stress_def'], runs_by_name['us100_native_stress_rr15']
+        p99_delta = round(hi['submit_latency_us']['p99'] - lo['submit_latency_us']['p99'], 3)
+        miss_lo = lo['sla_budgets'].get('1000', {}).get('misses', 0)
+        miss_hi = hi['sla_budgets'].get('1000', {}).get('misses', 0)
+        comparisons['default_vs_elevated_sched'] = {
+            'default_run': lo['name'], 'elevated_run': hi['name'],
+            'default_sched': f"{lo['scheduling']['effective_policy']}:{lo['scheduling']['effective_priority']}",
+            'elevated_sched': f"{hi['scheduling']['effective_policy']}:{hi['scheduling']['effective_priority']}",
+            'default_p99_us': lo['submit_latency_us']['p99'],
+            'elevated_p99_us': hi['submit_latency_us']['p99'],
+            'p99_delta_us': p99_delta,
+            'default_misses_1000': miss_lo,
+            'elevated_misses_1000': miss_hi,
+            'default_throughput': lo['throughput_ops_per_sec'],
+            'elevated_throughput': hi['throughput_ops_per_sec'],
+        }
+        verdicts.append({
+            'id': 'sched_priority_verified',
+            'name': 'QNX elevated scheduling applied & measured under stress (FR-16/23)',
+            'target': 'Elevated policy/priority verified effective on QNX & p99 <= 1000 us',
+            'measured': (
+                f"{hi['scheduling']['effective_policy']}:{hi['scheduling']['effective_priority']} "
+                f"p99={hi['submit_latency_us']['p99']} us (vs {lo['submit_latency_us']['p99']} us default)"
+            ),
+            'status': 'PASS' if (hi['scheduling'].get('applied') and hi['submit_latency_us']['p99'] <= target_p99_us) else 'FAIL',
+        })
+
+    # 6. Kill switch check
+    if 'us100_crisis_native' in runs_by_name:
+        cr = runs_by_name['us100_crisis_native']
+        ks_cnt = cr['reasons'].get('KILL_SWITCH', 0)
+        verdicts.append({
+            'id': 'crisis_kill_switch',
+            'name': 'Market crisis kill-switch activation & recovery (FR-19/20/30)',
+            'target': 'KILL_SWITCH blocks orders with 0 position mutation and recovers cleanly',
+            'measured': f"KILL_SWITCH={ks_cnt}, FILLED={cr['filled']}, transitions={len(cr['kill_switch'].get('transitions', []))}",
+            'status': 'PASS' if (ks_cnt > 0 and cr['filled'] > 0) else 'FAIL',
+        })
+
+    # 7. Risk scenario comparison
+    prof_runs = [r for k, r in runs_by_name.items() if k in ('us100_native', 'us100_tight_native', 'us100_stress_prof_native')]
+    if prof_runs:
+        comparisons['risk_scenarios'] = [
+            {
+                'name': r['name'],
+                'profile': r['limits'].get('profile', 'custom'),
+                'limits': r['limits'],
+                'events': r['events'],
+                'filled': r['filled'],
+                'rejected': r['rejected'],
+                'fill_pct': round(100.0 * r['filled'] / r['events'], 2),
+                'reasons': r['reasons'],
+            }
+            for r in prof_runs
+        ]
+
+    return comparisons, verdicts
+
+
+def analyze_directory(input_dir, budgets_us=None, target_p99_us=1000.0, min_sla_pct=99.0):
+    budgets_us = budgets_us or DEFAULT_BUDGETS_US
+    base = Path(input_dir)
+    csvs = sorted(base.glob('*.csv'))
+    if not csvs:
+        raise ValueError(f'No CSV files found in {input_dir}')
+
+    runs_by_name = {}
+    raw_rows_by_name = {}
+    for cp in csvs:
+        mp = cp.with_suffix('.json')
+        runs_by_name[cp.stem] = analyze_run(cp, mp if mp.exists() else None, budgets_us)
+        raw_rows_by_name[cp.stem] = verify_run.load(cp)
+
+    comparisons, verdicts = build_comparisons_and_verdicts(
+        runs_by_name, raw_rows_by_name, target_p99_us=target_p99_us, min_sla_pct=min_sla_pct
+    )
+
+    platforms = sorted({r['platform'] for r in runs_by_name.values()})
+    return {
+        'schema_version': '2.0',
+        'generated_by': 'tools/benchmark.py',
+        'analyzer_host': platform.platform(),
+        'target_platforms': platforms,
+        'budgets_us': budgets_us,
+        'targets': {'p99_us': target_p99_us, 'min_sla_pct': min_sla_pct},
+        'disclosure': (
+            'Simulated execution only. Submit latency excludes CSV I/O and pacing/queue delay. '
+            'QNX QEMU TCG measurements demonstrate microkernel IPC and scheduling behavior without hard-real-time guarantees.'
+        ),
+        'runs': list(runs_by_name.values()),
+        'comparisons': comparisons,
+        'verdicts': verdicts,
+    }
+
+
+def run_host_suite(exe, input_csv, out_dir, source='synthetic', profile='default', repeat=10, budget_us=1000, budgets_us=None):
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    workloads = [
+        ('host_direct', ['direct', str(repeat), str(budget_us), source, '--risk-profile', profile]),
+        ('host_stress', ['direct', str(repeat), str(budget_us), source, '--risk-profile', profile,
+                         '--stress-workers', '2', '--stress-intensity', '50', '--stress-duration-ms', '5000']),
+        ('host_paced', ['direct', '1', str(budget_us), source, '--risk-profile', profile,
+                        '--replay-mode', 'paced', '--replay-speed', '100']),
+        ('host_burst', ['direct', '1', str(budget_us), source, '--risk-profile', profile,
+                        '--replay-mode', 'burst', '--burst-rate', '50000', '--burst-count', '16', '--burst-seed', '42']),
+        ('host_crisis', ['direct', '1', str(budget_us), source, '--risk-profile', profile,
+                         '--replay-mode', 'crisis', '--burst-rate', '50000', '--burst-count', '16']),
+    ]
+    for name, flags in workloads:
+        csv_out = out / f'{name}.csv'
+        meta_out = out / f'{name}.json'
+        cmd = [str(exe), str(input_csv), str(csv_out)] + flags + ['--meta-out', str(meta_out)]
+        res = subprocess.run(cmd, capture_output=True, text=True)
+        if res.returncode != 0:
+            raise RuntimeError(f'{name} failed ({res.returncode}): {res.stderr.strip()}')
+    return analyze_directory(out, budgets_us=budgets_us)
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    sub = p.add_subparsers(dest='cmd', required=True)
+
+    pa = sub.add_parser('analyze', help='Verify and analyze a directory of CSV+JSON run outputs')
+    pa.add_argument('--input-dir', required=True)
+    pa.add_argument('--output', required=True)
+    pa.add_argument('--budgets', default='50,100,250,500,1000')
+    pa.add_argument('--target-p99-us', type=float, default=1000.0)
+    pa.add_argument('--min-sla-pct', type=float, default=99.0)
+
+    pr = sub.add_parser('run', help='Execute reproducible host/target benchmark workloads and analyze')
+    pr.add_argument('--exe', required=True)
+    pr.add_argument('--input', required=True)
+    pr.add_argument('--out-dir', required=True)
+    pr.add_argument('--output', required=True)
+    pr.add_argument('--source', choices=('synthetic', 'historical'), default='synthetic')
+    pr.add_argument('--risk-profile', choices=sorted(verify_run.PROFILES.keys()), default='default')
+    pr.add_argument('--repeat', type=int, default=10)
+    pr.add_argument('--budget-us', type=int, default=1000)
+    pr.add_argument('--budgets', default='50,100,250,500,1000')
+
+    a = p.parse_args()
+    budgets = [int(x.strip()) for x in a.budgets.split(',') if x.strip()]
+    try:
+        if a.cmd == 'analyze':
+            summary = analyze_directory(a.input_dir, budgets, a.target_p99_us, a.min_sla_pct)
+        else:
+            summary = run_host_suite(a.exe, a.input, a.out_dir, a.source, a.risk_profile, a.repeat, a.budget_us, budgets)
+        Path(a.output).parent.mkdir(parents=True, exist_ok=True)
+        Path(a.output).write_text(json.dumps(summary, indent=2), encoding='utf-8')
+        passed = sum(1 for v in summary['verdicts'] if v['status'] == 'PASS')
+        print(f"Analyzed {len(summary['runs'])} runs; verdicts {passed}/{len(summary['verdicts'])} PASS -> {a.output}")
+    except (ValueError, OSError, RuntimeError) as exc:
+        p.exit(1, f'{exc}\n')
+
+
+if __name__ == '__main__':
+    main()
