@@ -1,35 +1,33 @@
-# One-day roadmap (TR) — common foundation then parallel
+# Roadmap — Phase 1 Status & Phase 2 Competitive Sprint
 
-Hedef: 10 saatlik sprint + teslim tamponu. Başlangıç kodu mevcut; sıfırdan yazmayın. Resmi kapanış 15 Aralık 2026 22:00 TSİ. Takım içi hedef: en geç 15 Aralık 19:00 TSİ; mümkünse bir gün önce bitirin. Süreler tahmindir.
+**Baseline**: `main` at `dc4e5a7` (`Merge pull request #4 from MuxTeam/feat/core-data-qnx`).
+**Submission Deadline**: 2026-12-15 14:00 EST (22:00 Turkey time). Target internal freeze at least 3 hours prior.
 
-## Phase 0.2 — revize ortak temel (bölünme yok)
+## Completed Milestones & Current Blockers
+- **Phase 0 & Phase 0.2 (Done)**: Shared foundation, frozen v1 CSV/CLI contracts, host CI (`ubuntu-latest`, `windows-latest`), and 60/40 ownership merged to `main` (`dec0a3f`).
+- **Phase 1 — Host Core & Historical Data (Done, `dc4e5a7`)**: C++17 engine, QNX native IPC transport (with explicit shutdown & `static_assert`s), configurable `--max-*` risk limits, NASDAQ boundary/overflow unit tests, standalone Windows MinGW build, and 100,000 genuine `US100.cash` (`scale=100`, `FTMO-Demo`) ticks normalized and verified on Windows host (`FILLED=44,415`, `NOTIONAL=27,277`, `QUANTITY=11,312`, `SPREAD=9,512`, `POSITION=7,484`).
+- **Active Blocker (P0)**: QNX SDP 8.0 + QEMU Quick Start Target Image installation requires manual **myQNX** account authentication and non-commercial license activation (QEMU `11.1.0` is already installed on Windows VDS; software emulation `-accel tcg` ready because nested KVM/WHPX is unavailable).
 
-`feat/foundation-v2` branch'i üzerinde revize sahiplik, benchmark girdi/çıktı sözleşmesi ve QNX hedef erişim protokolü dondurulur. `python scripts/verify_host.py` ve GitHub Actions (`ubuntu-latest`, `windows-latest`) geçmeli; PR review sonrası `main`'e merge edilmelidir. Kullanıcının açık onayı olmadan Phase 1 branch'leri açılmaz.
+## Phase 2 Competitive Sprint (~6 Additional Development Hours)
 
-### Güncel durum, engeller ve Phase 1 giriş koşulları
-- **Tamamlananlar**: `main` (`9bdbc92`) üzerinde host CI (`ubuntu-latest`, `windows-latest`) ve yerel WSL `scripts/verify_host.py` geçti; C++ risk testleri ve derleme uyarıları giderildi.
-- **Kalan Phase 0.2 görevleri**: `feat/foundation-v2` -> `main` PR açılması, CI doğrulaması ve merge.
-- **Phase 1 giriş koşulları**:
-  1. `feat/foundation-v2` PR'ı `main`'e merge edilmiş olmalı ve kullanıcı açık onay vermeli.
-  2. Person 2, `data/sample_ticks.csv` ve host CSV çıktılarıyla hemen başlayabilir (QNX veya MT5 beklemez).
-  3. Person 1, QNX SDP 8.0 (myQNX / QNX Everywhere manuel lisans aktivasyonu + QSC + x86_64 QEMU) ve izinli MT5 tick verisi kurulumunu P0 olarak yürütür ve Person 2'ye hedef benchmark erişimi sağlar.
+Target ~6 hours adjusted to actual deadline and QNX environment availability. **Do not start Phase 2B coding or create individual contributor branches until Phase 2A is explicitly approved.**
 
-## Phase 1 — paralel geliştirme (~%60 Kişi 1 / ~%40 Kişi 2, 1–8 saat)
+| Stage | Target | Person 1 — Tech Lead, Core Engine & QNX (~60%) | Person 2 — Benchmark, Dashboard & Submission (~40%) | Exit Gate |
+|---|---|---|---|---|
+| **Phase 2A — Competitive Foundation** *(Current)* | ~0.5h | Sync `main` (`dc4e5a7`), update docs (`FR_LIST`, `ROADMAP`, `README`, `AGENTS`, `ARCHITECTURE`, `API_CONTRACT`, `GITHUB_WORKFLOW`), define interfaces & ownership on `feat/competitive-foundation` | Review contracts, experiment matrix, and verifier/dashboard interfaces | `scripts/verify_host.py` PASS, PR merged to `main`, explicit user approval |
+| **Phase 2B — Parallel Implementation** | ~2.5h | Branch `feat/p2-core-qnx`: bounded CPU stress generator (FR-15), QNX scheduling policy/priority (FR-16), paced/burst/crisis replay (FR-17, FR-18, FR-30), kill switch & recovery (FR-19, FR-20), risk profiles (FR-21), `--meta-out` JSON, unit tests | Branch `feat/p2-bench-dashboard`: `tools/benchmark.py` (FR-22..25), multi-budget SLA & PASS/FAIL verdicts, `tools/verify_run.py` configurable limits & kill-switch audit (FR-32), dashboard comparison views (FR-26, FR-27) | Independent host unit tests & `verify_host.py` PASS on both branches |
+| **Phase 2C — QNX & Crisis Integration** | ~1.5h | Install QNX SDP 8.0 & x86_64 QEMU image (post-myQNX auth), cross-build `build/qnx/`, execute 8-experiment matrix & market crisis/kill-switch on QNX 8.0, verify direct vs native equivalence, deliver verified CSV/JSON/checksums + `docs/QNX_EVIDENCE.md` | Ingest verified QNX CSVs & metadata JSON, run `verify_run.py` cross-checks, verify statistical consistency & zero discrepancies | Genuine QNX `direct.csv` + `native.csv` + metadata + `uname -a` verified |
+| **Phase 2D — Product Completion** | ~1.0h | Fix any QNX/core defects; optional P2 (`FR-28` kernel trace, `FR-29` process isolation) **only if P0 & QNX are 100% done** | Complete 13-section offline financial-terminal dashboard, risk scenario comparisons, PASS/FAIL verdicts, English QNX Codelab (`docs/CODELAB.md`, FR-31), English presentation & <3 min demo video (`docs/SUBMISSION.md`) | All P0 + prioritized P1 artifacts complete & verified offline |
+| **Phase 2E — Final Release** | ~0.5h | Feature freeze, final technical QA, PR review, merge & clean-clone check | Final QA, CI verification, Devpost submission text & video upload | Passing CI (`ubuntu-latest`, `windows-latest`), clean `main`, submitted |
 
-| Süre | Kişi 1 — Teknik Lider, Motor & Veri (`feat/core-data-qnx`) | Kişi 2 — Benchmark, Dashboard & Sunum (`feat/benchmark-dashboard`) | Ortak kapı |
-|---|---|---|---|
-| 1–3 | QNX SDP 8.0 + QEMU kurulumu, native cross-build, `engine_test`, MT5 tick verisi & provenance | Tekrarlanabilir benchmark otomasyonu, stres/performans testleri, bağımsız doğrulama (`verify_run.py`) | İlk QNX native run & host benchmark |
-| 3–5 | QNX hedef erişimi ve yürütülebilir dosya/veri devri, `QNX_EVIDENCE.md` | İstatistiksel analiz, direct vs native karşılaştırma, offline HTML dashboard | Gerçek QNX `direct.csv` + `native.csv` |
-| 5–6 | Son teknik entegrasyon, temiz clone + target doğrulama | QNX CSV'lerinden nihai rapor, İngilizce sunum, `SUBMISSION.md` ve demo video taslağı | İki PR, karşılıklı review |
-| 6–8 | Final QNX terminal kanıtı ve teknik QA | Demo video kaydı, Devpost metni ve teslim hazırlığı | Feature freeze, P0 checklist |
+## Phase 2 Branch & Non-Overlapping File Ownership (~60% / ~40%)
+- **Phase 2A (shared planning branch)**: `feat/competitive-foundation` -> PR to `main`.
+- **Phase 2B+ (after explicit approval)**:
+  - **Person 1 (`feat/p2-core-qnx`, ~60%)**: `include/`, `src/`, `CMakeLists.txt`, `scripts/build_qnx.sh`, `tests/engine_test.cpp`, `tools/import_mt5.py`, `data/`, `docs/QNX_EVIDENCE.md`. *(Person 1 is never assigned presentation or demo video preparation.)*
+  - **Person 2 (`feat/p2-bench-dashboard`, ~40%)**: `tools/benchmark.py` (new), `tools/verify_run.py`, `tools/report.py`, `tests/test_tools.py`, `examples/`, `docs/CODELAB.md` (new), `docs/SUBMISSION.md`, offline dashboard assets.
+  - **Shared (agreed single PR only)**: `AGENTS.md`, `README.md`, `docs/API_CONTRACT.md`, `docs/ARCHITECTURE.md`, `docs/FR_LIST.md`, `docs/ROADMAP.md`, `docs/GITHUB_WORKFLOW.md`, `scripts/verify_host.py`, `.github/workflows/ci.yml`.
 
-## Phase 2 — teslim (8–10 saat)
-
-Kişi 1: QNX terminal kanıtı ve son teknik entegrasyon. Kişi 2: demo video, Devpost metni ve teslim paketi. Ortak: CI ve final QA. Kapanış saatini resmi sayfadan tekrar doğrulayın.
-
-İlk 2 saat sonunda QNX erişimi yoksa takım birlikte SDK/target engelini çözer; ekstra görsel özellikler iptal. Host demosu QNX kanıtı değildir. Yeni strateji, order book, AI, cloud, live chart eklemeyin.
-
-## Branch ve dosya sahipliği (yalnız Phase 1)
-- `feat/core-data-qnx` (Person 1, ~%60): `src/`, `include/`, `CMakeLists.txt`, `scripts/build_qnx.sh`, `tests/engine_test.cpp`, `tools/import_mt5.py`, `data/`, `docs/QNX_EVIDENCE.md`.
-- `feat/benchmark-dashboard` (Person 2, ~%40): `tools/report.py`, `tools/verify_run.py`, `tools/benchmark.py` (yeni), `tests/test_tools.py`, `examples/`, `docs/SUBMISSION.md`, dashboard varlıkları.
-- Ortak (ortak onay + tek PR): `AGENTS.md`, `README.md`, `docs/API_CONTRACT.md`, `docs/ARCHITECTURE.md`, `docs/FR_LIST.md`, `docs/ROADMAP.md`, `docs/GITHUB_WORKFLOW.md`, `scripts/verify_host.py`, `.github/workflows/ci.yml`.
+## Scope Cut Order (Strict)
+1. Cut **P2** first (`FR-28` kernel tracing, `FR-29` separate-process risk service).
+2. Cut optional **P1** visual polish (extra chart styling, extra scenario presets).
+3. **Never cut**: P0 core/QNX native IPC proof, real QNX target execution evidence, risk & kill-switch correctness tests, truthful disclosures, English Codelab (if targeting Codelab award), or final submission video/package.
