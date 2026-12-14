@@ -6,9 +6,9 @@ Selected Category: Developer Tooling & Host Tools
 
 [Official hackathon site](https://qnx.devpost.com/) · [MIT license for the original source](../LICENSE)
 
-> **Compliance & Release Blockers (Must Be Resolved Before Public Finalization)**
-> 1. **Historical market data** — [The release audit](QNX_EVIDENCE.md#L119) reports 3,311 historical quote samples in an earlier dashboard revision (`141c83d`). This object could not be resolved in the reviewed clone. The maintainer must check retained Git and pull request history and resolve redistribution rights before finalization. Review local Windows paths embedded in the example dashboard before recording.
-> 2. **QNX non-commercial runtime license** — TODO: Person 1 confirm runtime authorization with the maintainer before live Phase 3.1/4 tests under the recorded non-commercial license (`product-type 12`). Pending checks cover the watchdog latch (`FR-34`), durable restart (`FR-38`) and live QNX capture (`FR-43`, `FR-48`).
+> **Release status and remaining submission tasks**
+> 1. **Historical market data** — [The release audit](QNX_EVIDENCE.md#L119) reports 3,311 historical quote samples in an earlier dashboard revision (`141c83d`). The GitHub API returned this revision even though the local clone could not resolve it. The maintainer must check retained Git and pull request history and resolve redistribution rights before finalization.
+> 2. **Live QNX verification completed** — On 2026-12-14, the team verified watchdog latch enforcement (FR-34), durable journal restart (FR-38), automated reproduction (FR-41) and on-target recording (FR-43 and FR-48) on QNX 8.0.0 x86_64 under QEMU TCG. See the [target results](QNX_EVIDENCE.md#L159-L164).
 > 3. **Demo video** — Record the authorized QNX run, publish the video on YouTube and replace the placeholder below before submission.
 
 ---
@@ -50,7 +50,7 @@ Pure **C++17 standard library + QNX Neutrino native APIs**, **CMake**, **Python 
 
 ### Evidence of QNX Use
 
-The [QNX execution log and results](QNX_EVIDENCE.md) document earlier runs on QNX 8.0.0 under QEMU TCG. The [offline dashboard](../examples/qnx_dashboard.html) embeds the priority experiment, trace summaries, watchdog timeline and fault reports. The raw target files named in the evidence log are not distributed as standalone files in this repository.
+The [QNX execution log](QNX_EVIDENCE.md) covers the original experiments and the [2026-12-14 live verification](QNX_EVIDENCE.md#L153). The [offline dashboard](../examples/qnx_dashboard.html) embeds the earlier priority experiment, trace summaries, watchdog timeline and fault reports. The [priority comparisons](#priority-inheritance-results) below link to the separate live demo JSON summaries. Full target audit CSVs remain outside the repository.
 
 | Source and function | QNX operation | Recorded output |
 |---|---|---|
@@ -59,13 +59,13 @@ The [QNX execution log and results](QNX_EVIDENCE.md) document earlier runs on QN
 | [src/transport.cpp](../src/transport.cpp#L521) · `NativeProc::NativeProc` and [src/riskd.cpp](../src/riskd.cpp#L84) · `main` | The client uses `name_open`. The separate risk process registers with `name_attach` and handles requests through `MsgReceive` and `MsgReply`. | [Separate-process results](QNX_EVIDENCE.md#L85) · See the dashboard’s IPC Performance section. |
 | [src/watchdog.cpp](../src/watchdog.cpp#L72) · `main` | `timer_create` and `MsgReceivePulse` drive heartbeat checks using `TimerTimeout` and `MsgSend`. | [Watchdog timeline](QNX_EVIDENCE.md#L103) · `wd_fault.json` recorded `DEGRADED` at 1,102 ms and `HALTED_SAFE` at 1,201 ms. |
 
-The recorded watchdog transition does not establish live enforcement of the later latch. The priority comparison checked the dataset digest and aggregate decisions. No per-order decision sequence was verified for that comparison.
+The [live watchdog test](QNX_EVIDENCE.md#L161) wrote a halt latch. A subsequent request stopped with `HALTED_FAIL_CLOSED` and zero fills. A separate restart test restored position and duplicate detection state from the journal. The team also captured `FlightRecorder` output on the target from both `tradert` and `ipc_ping_demo`.
 
 ### Build & Run on QNX
 
 The [recorded toolchain and target](QNX_EVIDENCE.md#L9) used **QNX SDP 8.0 Stable Build 141**, Quick Start Target Image for QEMU **Build 50**, and **QNX 8.0.0 x86_64** on QEMU 11.1.0 TCG with two virtual CPUs and 1 GB RAM. The compiler was `q++` 12.2.0 with the `gcc_ntox86_64` variant.
 
-From the repository root on a licensed development host, follow the [SDP setup](CODELAB.md#L15) and [cross-build instructions](../README.md#L33).
+From the repository root on a licensed development host, follow the [SDP setup](CODELAB.md#L14) and [cross-build instructions](../README.md#L34).
 
 ```sh
 source ~/qnx800/qnxsdp-env.sh
@@ -73,7 +73,7 @@ q++ -V
 bash scripts/build_qnx.sh gcc_ntox86_64
 ```
 
-After confirming runtime authorization, boot the x86_64 QEMU image. Transfer `build/qnx/tradert`, `build/qnx/engine_test` and `data/sample_ticks.csv` to the same directory on the target. Run the following there using the [documented positional CLI](../README.md#L24).
+On an authorized system, boot the x86_64 QEMU image. Transfer `build/qnx/tradert`, `build/qnx/engine_test` and `data/sample_ticks.csv` to the same directory on the target. Run the following there using the [documented positional CLI](../README.md#L24).
 
 ```sh
 uname -a
@@ -82,7 +82,9 @@ uname -a
 ./tradert sample_ticks.csv /tmp/native.csv native 1 1000 synthetic
 ```
 
-Check the OS and architecture in `uname -a`, look for [`Risk tests PASS`](QNX_EVIDENCE.md#L35) and inspect the transport mode in each CSV. The [authorized target reproduction workflow](CODELAB.md#L174) covers automated runs. The [pending live checks](QNX_EVIDENCE.md#L154) remain separate from previously recorded results.
+Check the OS and architecture in `uname -a`, look for [`Risk tests PASS`](QNX_EVIDENCE.md#L35) and inspect the transport mode in each CSV. Follow the [target reproduction workflow](CODELAB.md#L173) for automated runs.
+
+**FR-41** — [The live automated run](QNX_EVIDENCE.md#L164) cross-built five binaries, independently checked native and direct CSVs plus metadata, and reported `QNX reproduction PASS -> manifest.json`.
 
 ### Challenges We Ran Into
 - **Scheduling under load** — The [five interleaved trials per configuration](QNX_EVIDENCE.md#L71) averaged 875.8 deadline misses at default priorities and 888.6 with only the server elevated. Elevating only the client averaged 6.0 misses. Elevating both averaged 7.2.
@@ -90,7 +92,20 @@ Check the OS and architecture in `uname -a`, look for [`Risk tests PASS`](QNX_EV
 - **Honest unknown outcomes**: A timed-out IPC call cannot prove unchanged server position, so we explicitly output `position_after: null`, halt fail-closed, forbid auto-retry, and require journal reconciliation.
 
 ### Accomplishments That We're Proud Of
-- **Genuine QNX 8.0.0 5× Priority Inheritance proof (QEMU TCG, 100,000 events)**: Removing `_NTO_CHF_FIXED_PRIORITY` reduced average `1000 µs` deadline misses from **`670.4` to `3.8` (`-99.43%`)**, mean `p99` latency from **`151.69 µs` to `54.80 µs` (`-63.87%`)**, and boosted throughput from **`17,789` to `66,042 ops/s` (`+271.26%`)** with identical `44,415` fills / `55,585` rejects.
+#### Priority Inheritance Results
+
+All three experiments ran on QNX 8.0.0 x86_64 under **QEMU TCG**. Each comparison starts with fixed server priority and ends with native priority inheritance. The deadline budget was 1,000 µs. Emulated timings establish no physical hardware performance or hard-real-time guarantee.
+
+| Experiment | Deadline misses | Submission p99 | Replay throughput change |
+|---|---:|---:|---:|
+| [Earlier interleaved set, 2026-12-13](QNX_EVIDENCE.md#L95-L100) · five runs per configuration, means | 670.4 → 3.8 (−99.43%) | 151.69 → 54.80 µs | +271.26% |
+| [Live interleaved set, 2026-12-14](QNX_EVIDENCE.md#L156-L160) · five runs per configuration, means | 844.6 → 13.8 (−98.37%) | 418.77 → 91.50 µs (−78.15%) | +268.79% |
+| Separate live demo · one [fixed-priority run](evidence/qnx_live_demo/live_demo_pi_fix.json) and one [native inheritance run](evidence/qnx_live_demo/live_demo_pi_inh.json) | 698 → 13 | See individual JSON files | See individual JSON files |
+
+The earlier set retained aggregate JSON results only. The December 14 set retained ten audit CSVs, each with 100,000 events, 44,415 fills and 55,585 rejects. The [dataset and decision-sequence SHA-256 checks](QNX_EVIDENCE.md#L158-L159) passed across 1,000,000 audited rows. The two additional demo CSVs matched the same decision sequence and were excluded from the five-pair means.
+
+#### Reuse and Reproduction
+
 - **Domain-neutral reuse**: `ipc_ping_demo` verified on QNX 8.0.0 (`5,000` pings, `p50=17.12 µs`, `p99=106.34 µs`, `0` misses) and integrated with `include/blackbox.hpp` in <15 lines of code.
 - **Zero-dependency reproducibility**: One command (`python scripts/reproduce.py --mode host`) builds, tests (CTest + 27 Python tests on the Windows host with the engine built), runs fault scenarios, and generates a checksummed evidence manifest on synthetic data alone.
 
@@ -114,7 +129,7 @@ Real-time tooling earns trust through honesty: separating deterministic function
 ### What's Next
 - Bare-metal QNX 8.0 hardware benchmarking (e.g., Raspberry Pi 4 / x86_64 physical target) once authorized.
 - Hardware-synchronized kernel/application trace markers (`TraceEvent`) for sub-microsecond cross-domain correlation.
-- Live QNX runtime verification of Phase 3.1/4 latch, durable journal restart, and on-target `FlightRecorder` capture.
+- Repeat the [verified QEMU scenarios](QNX_EVIDENCE.md#L161-L164) on physical hardware to characterize watchdog and restart behavior.
 
 ### Built With
 `C++17`, `QNX SDP 8.0`, `QNX Neutrino IPC`, `QNX tracelogger`, `CMake`, `Python 3 (stdlib)`, `HTML5 / CSS3 / SVG / Vanilla JS`
@@ -130,7 +145,7 @@ Open `examples/qnx_dashboard.html` offline in any modern browser. Full tutorial:
 ### Links
 - **Repository**: https://github.com/MuxTeam/TradeRT
 - **Codelab**: https://github.com/MuxTeam/TradeRT/blob/main/docs/CODELAB.md
-- **TODO before submit: Demo Video** — `[PLACEHOLDER — Insert public YouTube URL]`
+- **Demo Video** — `TODO before submit: replace with YouTube URL`
 
 ---
 
@@ -141,7 +156,7 @@ Use the following eight-slide outline and speaker notes to prepare the deck.
 2. **Slide 2 — The Problem**: Tail-latency spikes, hidden priority inversions, hung IPC services, and non-reproducible bug reports break mission-critical QNX systems even when average latency looks fine.
 3. **Slide 3 — The Solution**: 4-stage loop—`FlightRecorder` (`~35 ns/event`, 0 hot-path allocs) → Evidence-Based Diagnosis → Portable Synthetic Reproduction Packages → Statistical Before/After Fix Validator.
 4. **Slide 4 — QNX 8.0 Native Architecture**: `ChannelCreate`/`MsgSend`/`MsgReply`, `TimerTimeout` fail-closed waits, `tradert_riskd` (`name_attach`/`name_open`), `tradert_watchdog` (pulses/timers), and `tracelogger`.
-5. **Slide 5 — Controlled QNX 8.0.0 Priority Inheritance Experiment (5× Interleaved, QEMU TCG)**: `670.4 → 3.8` misses (`-99.43%`), `151.69 → 54.80 µs` p99 (`-63.87%`), `17,789 → 66,042 ops/s` (`+271.26%`), plus the honest unfavorable server-only result (`888.6` misses).
+5. **Slide 5 — QNX priority inheritance under QEMU TCG** — Label the earlier five-pair mean (670.4 → 3.8 misses), December 14 five-pair mean (844.6 → 13.8) and separate live demo counts (698 → 13). Explain the December 14 decision-sequence check.
 6. **Slide 6 — Service Failure, Watchdog & Fail-Closed Protection**: `TimerTimeout` → `UNKNOWN_OUTCOME` (`position_after: null`, no auto-retry), `tradert_watchdog` `HALTED_SAFE` (~200 ms after `kill -9`), CRC32 write-ahead journal.
 7. **Slide 7 — Developer Workflow & Industry Applicability**: One header (`include/blackbox.hpp`) integrated into domain-neutral `ipc_ping_demo` (QNX 8.0.0: 5,000 pings, 0 misses) for robotics, automotive, industrial control, and avionics.
 8. **Slide 8 — Evidence, Reproducibility & Honest Limitations**: `python scripts/reproduce.py`, 48/48 FRs frozen, 13-section offline dashboard, English Codelab, explicit QEMU TCG & compliance disclosures.
@@ -161,7 +176,7 @@ Use the following eight-slide outline and speaker notes to prepare the deck.
 - **00:00–00:15**: Problem & TradeRT BlackBox introduction (`Detect. Diagnose. Reproduce. Validate.`).
 - **00:15–00:35**: Show the live QNX terminal, OS identification and native run. Explain the `MsgSend` and `MsgReply` path.
 - **00:35–01:20**: BlackBox Incident Center — open QNX 8.0.0 Priority Inversion incident, inspect supporting evidence, unsynchronized kernel trace note, and remediation.
-- **01:20–01:45**: Priority Inheritance Laboratory — 5× QNX results (`670.4 → 3.8` misses, `151.69 → 54.80 µs` p99, `+271.26%` throughput) + `FIX_VALIDATED` + unfavorable 4-way server-only result.
+- **01:20–01:45**: Identify the dashboard’s earlier five-pair mean (670.4 → 3.8 misses). Show the December 14 five-pair result (844.6 → 13.8, `FIX_VALIDATED`) and the separate live demo pair (698 → 13) with their source labels.
 - **01:45–02:15**: Chaos Engineering & Watchdog — synthetic timeout incident timeline, `UNKNOWN_OUTCOME` fail-closed state (`position_after: null`), `HALTED_SAFE` timeline.
 - **02:15–02:35**: Portable synthetic reproduction package (SHA-256 verified, zero private data) + domain-neutral `ipc_ping_demo` integration.
 - **02:35–02:45**: One-command reproduction, English Codelab, honest QEMU TCG disclosure, and closing value proposition.

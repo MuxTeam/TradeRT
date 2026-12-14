@@ -1,0 +1,83 @@
+{
+  "platform": "QNX",
+  "mode": "native",
+  "transport_mode": "native",
+  "source": "historical",
+  "repeat": 1,
+  "budget_us": 1000,
+  "replay_mode": "fast",
+  "replay_speed": 1.000,
+  "limits": {
+    "profile": "nasdaq",
+    "max_order": 10,
+    "max_position": 20,
+    "max_spread": 200,
+    "max_notional": 13200000
+  },
+  "scheduling": {
+    "requested_policy": "rr",
+    "requested_priority": 18,
+    "scope": "client",
+    "fixed_priority": false,
+    "effective_policy": "rr",
+    "effective_priority": 10,
+    "applied": false,
+    "client_effective_policy": "rr",
+    "client_effective_priority": 18,
+    "client_applied": true,
+    "observed_server_prio_min": 18,
+    "observed_server_prio_max": 18,
+    "note": "default QNX server thread scheduling"
+  },
+  "stress": {
+    "workers": 2,
+    "intensity": 90,
+    "duration_ms": 30000,
+    "elapsed_ms": 1733,
+    "iterations": 1521440
+  },
+  "burst": {
+    "rate": 10000,
+    "count": 500,
+    "seed": 42,
+    "window_start": 32279,
+    "window_end": 32779
+  },
+  "kill_switch": {
+    "kill_at_tick": -1,
+    "recover_at_tick": -1,
+    "transitions": []
+  },
+  "summary": {
+    "events": 100000,
+    "filled": 44415,
+    "rejected": 55585,
+    "budget_misses": 13,
+    "wall_clock_ms": 1729.452,
+    "throughput_ops_per_sec": 57821.795,
+    "reasons": {
+      "FILLED": 44415,
+      "INVALID": 0,
+      "SPREAD": 9512,
+      "QUANTITY": 11312,
+      "NOTIONAL": 27277,
+      "POSITION": 7484,
+      "KILL_SWITCH": 0
+    }
+  },
+  "submit_latency_ns": {
+    "p50": 11283,
+    "p95": 27060,
+    "p99": 78747,
+    "max": 5640518,
+    "mean": 16053.451
+  },
+  "queue_delay_ns": {
+    "measured": false,
+    "p50": 0,
+    "p95": 0,
+    "p99": 0,
+    "max": 0,
+    "mean": 0.000
+  }
+}
