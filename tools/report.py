@@ -139,8 +139,10 @@ def collect_blackbox_evidence(results_root):
     ho = root / 'person2_handoff'
     ev = root / 'evidence_package'
 
-    pi_fix = _summarize_meta_group([q3 / f'pi_fix_{i}.json' for i in range(1, 6)], 'Fixed Server Priority (_NTO_CHF_FIXED_PRIORITY)')
-    pi_inh = _summarize_meta_group([q3 / f'pi_inh_{i}.json' for i in range(1, 6)], 'Native QNX Priority Inheritance (Default)')
+    q_live = root / 'qnx_live_verify'
+    pi_src = (q_live / 'pi') if (q_live / 'pi' / 'pi_fix_1.json').exists() else q3
+    pi_fix = _summarize_meta_group([pi_src / f'pi_fix_{i}.json' for i in range(1, 6)], 'Fixed Server Priority (_NTO_CHF_FIXED_PRIORITY)')
+    pi_inh = _summarize_meta_group([pi_src / f'pi_inh_{i}.json' for i in range(1, 6)], 'Native QNX Priority Inheritance (Default)')
 
     sched4 = [
         x for x in (
@@ -194,15 +196,15 @@ def collect_blackbox_evidence(results_root):
         'priority_inheritance': {'fixed': pi_fix, 'inherited': pi_inh},
         'sched_4way': sched4,
         'proc_100k': _load_json_safe(q2d / 'proc_100k.json'),
-        'watchdog': _load_json_safe(q3 / 'wd_fault.json'),
+        'watchdog': _load_json_safe(q_live / 'wd_live_qnx.json') or _load_json_safe(q3 / 'wd_fault.json'),
         'traces': traces,
         'faults': faults,
         'fix_validation': _load_json_safe(ho / 'reports' / 'qnx_pi_fix_validation.json') or _load_json_safe(root / 'incidents' / 'demo_b_fix_validation' / 'validation.json'),
         'repro_spec': _load_json_safe(ho / 'pkg_timeout' / 'repro_spec.json') or _load_json_safe(root / 'incidents' / 'demo_d_portable' / 'repro_spec.json'),
         'replay_verification': _load_json_safe(ho / 'replay_timeout' / 'replay_verification.json') or _load_json_safe(root / 'incidents' / 'demo_d_replay' / 'replay_verification.json'),
         'advisor': _load_json_safe(ev / 'advisor.json'),
-        'manifest': _load_json_safe(ev / 'manifest.json'),
-        'generic_ping_bb': p_ping_bb,
+        'manifest': _load_json_safe(q_live / 'qnx_reproduce_out' / 'manifest.json') or _load_json_safe(ev / 'manifest.json'),
+        'generic_ping_bb': _load_json_safe(q_live / 'ping_qnx_bb.json') or p_ping_bb,
     }
 
 
@@ -599,6 +601,10 @@ renderIncidentCenter();
     const fv = E.fix_validation || {{}};
     const feq = fv.equivalence_checks || {{}};
     const dsSha = feq.dataset_sha256 ? String(feq.dataset_sha256).slice(0, 16) + '…' : 'verified';
+    const seqSha = feq.decision_sequence_sha256 ? String(feq.decision_sequence_sha256).slice(0, 16) + '…' : '';
+    const scopeBox = feq.decision_sequence_verified
+      ? `<div class="okbox"><strong>Full Verification Confirmed:</strong> Dataset SHA-256 verified (<code>${{esc(dsSha)}}</code>) AND full row-by-row CSV decision-sequence equivalence verified across all 10 × 100,000 = 1,000,000 audited rows (<code>decision_sequence_sha256=${{esc(seqSha)}}</code>).</div>`
+      : `<div class="warnbox"><strong>Verification Scope Disclosure:</strong> Dataset SHA-256 checksum verification is complete (<code>${{esc(dsSha)}}</code>, <code>dataset_checksum_verified=${{String(Boolean(feq.dataset_checksum_verified))}}</code>) and all 10 runs match full workload configuration and per-reason totals; full per-row CSV decision-sequence verification is unavailable (<code>decision_sequence_verified=${{String(Boolean(feq.decision_sequence_verified))}}</code>).</div>`;
     html += `
       <div class="grid">
         <div class="kpi"><small>Deadline Misses (1000 µs)</small><strong>${{fix.misses.mean}} → ${{inh.misses.mean}}</strong><div class="sub">${{missDelta}}% · sd ±${{fix.misses.sd}} vs ±${{inh.misses.sd}}</div></div>
@@ -606,7 +612,7 @@ renderIncidentCenter();
         <div class="kpi"><small>Mean Max Latency</small><strong>${{fix.max_us.mean}} → ${{inh.max_us.mean}} µs</strong><div class="sub">Server pinned 10..10 vs elevated 18..18</div></div>
         <div class="kpi"><small>Mean Throughput</small><strong>${{Math.round(fix.throughput.mean).toLocaleString()}} → ${{Math.round(inh.throughput.mean).toLocaleString()}}</strong><div class="sub">+${{tpDelta}}% ops/s (QNX 8.0.0 QEMU TCG)</div></div>
       </div>
-      <div class="warnbox"><strong>Verification Scope Disclosure:</strong> Dataset SHA-256 checksum verification is complete (<code>${{esc(dsSha)}}</code>, <code>dataset_checksum_verified=${{String(Boolean(feq.dataset_checksum_verified))}}</code>) and all 10 Phase 3 runs match full workload configuration and per-reason totals; however, full per-row CSV decision-sequence verification is unavailable for the ten Phase 3 runs (<code>decision_sequence_verified=${{String(Boolean(feq.decision_sequence_verified))}}</code> — per-row audit CSVs were not retained for these 10 runs).</div>
+      ${{scopeBox}}
       ${{barHtml([
         {{label:'Fixed Priority p99 (5×)', v:fix.p99_us.mean, c:'#ef4444'}},
         {{label:'Priority Inheritance p99 (5×)', v:inh.p99_us.mean, c:'#10b981'}},

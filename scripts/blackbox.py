@@ -748,16 +748,22 @@ def agg_stats(values: List[float]) -> Dict[str, float]:
 
 
 def decision_sequence_sha256(csv_path: Path) -> str:
-    """Hash full decision sequence (seq, ts_ms, side, qty, decision, reason, pos_after), excluding timing columns."""
+    """Hash full decision sequence (excluding timing columns) for TradeRT v1 16-col CSV or compact test CSV."""
     import csv as _csv
     h = hashlib.sha256()
     with csv_path.open("r", encoding="utf-8", newline="") as f:
         reader = _csv.DictReader(f)
-        required = ("seq", "ts_ms", "side", "qty", "decision", "reason", "pos_after")
-        if not reader.fieldnames or any(c not in reader.fieldnames for c in required):
+        fields = set(reader.fieldnames or [])
+        v1_cols = ("order_id", "ts_ms", "side", "qty", "bid_ticks", "ask_ticks", "result", "fill_ticks", "position")
+        compact_cols = ("seq", "ts_ms", "side", "qty", "decision", "reason", "pos_after")
+        if all(c in fields for c in v1_cols):
+            cols = v1_cols
+        elif all(c in fields for c in compact_cols):
+            cols = compact_cols
+        else:
             raise ValueError(f"Audit CSV missing required decision columns: {csv_path}")
         for row in reader:
-            rec = "|".join(row[c] for c in required) + "\n"
+            rec = "|".join(row[c] for c in cols) + "\n"
             h.update(rec.encode("utf-8"))
     return h.hexdigest()
 
