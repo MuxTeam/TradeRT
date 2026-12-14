@@ -1,23 +1,36 @@
-"""TradeRT competitive benchmark runner, statistical analyzer, and PASS/FAIL verdict engine (FR-22..25, FR-32)."""
+"""TradeRT benchmark runner and analyzer (FR-22..25, FR-32).
+
+FR-24: only complete warm-up CLI runs are excluded. Never drop orders within
+a run. Percentiles use nearest-rank over all recorded submission latencies.
+"""
 import argparse
 import csv
 import hashlib
 import json
 import math
+import os
 import platform
+import re
+import shutil
 import statistics
 import subprocess
 import sys
+import tempfile
+import time
 from collections import Counter
+from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import verify_run
 
 DEFAULT_BUDGETS_US = [50, 100, 250, 500, 1000]
+MAX_TICKS = 1_000_000
+ROOT = Path(__file__).resolve().parents[1]
 
 
 def nearest_rank(sorted_vals, pct):
+    """Nearest-rank percentile at one-based rank ceil(pct * count)."""
     if not sorted_vals:
         return 0.0
     idx = max(0, math.ceil(len(sorted_vals) * pct) - 1)
@@ -30,6 +43,33 @@ def sha256_file(path):
         for chunk in iter(lambda: f.read(65536), b''):
             h.update(chunk)
     return h.hexdigest()
+
+
+def risk_metrics(reasons):
+    processed = sum(reasons.values())
+    filled = reasons.get('FILLED', 0)
+    rejected = processed - filled
+    return {
+        'fill_rate': filled / processed if processed else None,
+        'rejection_rate': rejected / processed if processed else None,
+        'rejection_reasons': {
+            reason: {'count': count, 'share': count / rejected if rejected else None}
+            for reason, count in reasons.items() if reason != 'FILLED'
+        },
+    }
+
+
+def position_history(rows):
+    """Keep both endpoints and each bucket's extrema in audit order."""
+    if not rows:
+        return []
+    indices = {0, len(rows) - 1}
+    step = math.ceil(len(rows) / 300)
+    for start in range(0, len(rows), step):
+        bucket = range(start, min(start + step, len(rows)))
+        for extreme in (min, max):
+            indices.add(extreme(bucket, key=lambda i: int(rows[i]['position'])))
+    return [[int(rows[i]['order_id']), int(rows[i]['position'])] for i in sorted(indices)]
 
 
 def analyze_run(csv_path, meta_path=None, budgets_us=None):
@@ -53,7 +93,10 @@ def analyze_run(csv_path, meta_path=None, budgets_us=None):
     else:
         verify_run.verify(rows)
 
-    lat_us = sorted(int(r['latency_ns']) / 1000.0 for r in rows)
+    # FR-24: retain every order, including the first order of each repeat.
+    lat_ns = sorted(int(r['latency_ns']) for r in rows)
+    total_ns = sum(lat_ns)
+    lat_us = [ns / 1000.0 for ns in lat_ns]
     n = len(lat_us)
     reasons = Counter(r['result'] for r in rows)
     p25 = nearest_rank(lat_us, 0.25)
@@ -112,6 +155,7 @@ def analyze_run(csv_path, meta_path=None, budgets_us=None):
         'verified': True,
         'platform': first['platform'],
         'mode': first['mode'],
+        'transport': first['mode'],
         'source': first['source'],
         'replay_mode': meta['replay_mode'] if meta else 'fast',
         'budget_us': int(first['budget_us']),
@@ -119,6 +163,8 @@ def analyze_run(csv_path, meta_path=None, budgets_us=None):
         'filled': reasons['FILLED'],
         'rejected': n - reasons['FILLED'],
         'reasons': dict(reasons),
+        **risk_metrics(reasons),
+        'position_history': position_history(rows),
         'limits': limits_info,
         'scheduling': sched,
         'stress': stress,
@@ -135,6 +181,15 @@ def analyze_run(csv_path, meta_path=None, budgets_us=None):
             'iqr': round(p75 - p25, 3),
         },
         'wall_clock_ms': summary.get('wall_clock_ms'),
+        'budget_violations': sum(int(r['deadline_miss']) for r in rows),
+        'engine_submission_latency': {
+            'unit': 'ns', 'method': 'nearest-rank', 'total': total_ns,
+            'p50': nearest_rank(lat_ns, .50), 'p95': nearest_rank(lat_ns, .95),
+            'p99': nearest_rank(lat_ns, .99), 'max': lat_ns[-1], 'mean': total_ns / n,
+        },
+        'derived_submission_throughput': n * 1e9 / total_ns if total_ns else None,
+        'cli_wall_clock_throughput': None,
+        'cli_wall_clock_ns': None,
         'throughput_ops_per_sec': summary.get('throughput_ops_per_sec'),
         'queue_delay_us': {
             'measured': bool(qd.get('measured', False)),
@@ -367,6 +422,10 @@ def analyze_directory(input_dir, budgets_us=None, target_p99_us=1000.0, min_sla_
         runs_by_name[cp.stem] = analyze_run(cp, mp if mp.exists() else None, budgets_us)
         raw_rows_by_name[cp.stem] = verify_run.load(cp)
 
+    return _summary(runs_by_name, raw_rows_by_name, budgets_us, target_p99_us, min_sla_pct, p2d_dir)
+
+
+def _summary(runs_by_name, raw_rows_by_name, budgets_us, target_p99_us=1000.0, min_sla_pct=99.0, p2d_dir=None):
     comparisons, verdicts = build_comparisons_and_verdicts(
         runs_by_name, raw_rows_by_name, target_p99_us=target_p99_us, min_sla_pct=min_sla_pct
     )
@@ -374,6 +433,12 @@ def analyze_directory(input_dir, budgets_us=None, target_p99_us=1000.0, min_sla_
     platforms = sorted({r['platform'] for r in runs_by_name.values()})
     res = {
         'schema_version': '2.1',
+        'method': 'nearest-rank',
+        'throughput_labels': {
+            'throughput_ops_per_sec': 'events/s over engine replay wall time',
+            'derived_submission_throughput': 'events/s derived from summed submit latency only',
+            'cli_wall_clock_throughput': 'events/s, includes process startup, initialization and file I/O',
+        },
         'generated_by': 'tools/benchmark.py',
         'analyzer_host': platform.platform(),
         'target_platforms': platforms,
@@ -394,10 +459,101 @@ def analyze_directory(input_dir, budgets_us=None, target_p99_us=1000.0, min_sla_
     return res
 
 
-def run_host_suite(exe, input_csv, out_dir, source='synthetic', profile='default', repeat=10, budget_us=1000, budgets_us=None):
-    out = Path(out_dir)
-    out.mkdir(parents=True, exist_ok=True)
-    workloads = [
+def _git(*args):
+    try:
+        result = subprocess.run(['git', *args], cwd=ROOT, capture_output=True, text=True,
+                                timeout=10, errors='replace')
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return result.stdout.strip() if result.returncode == 0 else None
+
+
+def _provenance(exe, dataset):
+    binary = Path(shutil.which(str(exe)) or exe).resolve(strict=True)
+    cache = binary.parent / 'CMakeCache.txt'
+    build_type = None
+    if cache.is_file():
+        for line in cache.read_text(encoding='utf-8', errors='replace').splitlines():
+            if line.startswith('CMAKE_BUILD_TYPE:STRING='):
+                build_type = line.partition('=')[2] or None
+    dirty = _git('status', '--porcelain')
+    return {
+        'dataset_sha256': sha256_file(dataset),
+        'commit_sha': _git('rev-parse', 'HEAD'),
+        'git_dirty': bool(dirty) if dirty is not None else None,
+        'environment': {'platform': platform.system(), 'os_release': platform.release(),
+                        'machine': platform.machine(), 'python_version': platform.python_version(),
+                        'cpu_count': os.cpu_count()},
+        'build_config': {'binary_path': str(binary), 'binary_sha256': sha256_file(binary),
+                         'build_type': build_type},
+    }
+
+
+def _ticks(dataset):
+    with Path(dataset).open('rb') as stream:
+        if stream.readline().rstrip(b'\r\n') != b'ts_ms,bid_ticks,ask_ticks':
+            raise ValueError(f'{dataset}: invalid tick CSV header')
+        for line in stream:
+            if line.rstrip(b'\r\n'):
+                yield line
+
+
+def _matrix_inputs(dataset, root, sizes, repeat):
+    if not sizes or len(set(sizes)) != len(sizes) or min(sizes) < 1 or max(sizes) > MAX_TICKS:
+        raise ValueError('--sizes requires unique tick counts from 1 to 1000000')
+    if max(sizes) * repeat > 2_000_000:
+        raise ValueError('size × repeat exceeds the 2000000 event engine limit')
+    count = 0
+    for count, _ in enumerate(_ticks(dataset), 1):
+        if count > MAX_TICKS:
+            raise ValueError(f'{dataset}: dataset exceeds engine limit of 1000000 ticks')
+    if count < max(sizes):
+        raise ValueError(f'{dataset}: requested {max(sizes)} ticks but dataset contains only {count}')
+    root.mkdir(parents=True, exist_ok=False)
+    for size in sizes:
+        folder = root / f'size_{size}'
+        path = folder / 'input' / 'ticks.csv'
+        path.parent.mkdir(parents=True)
+        with path.open('wb') as stream:
+            stream.write(b'ts_ms,bid_ticks,ask_ticks\n')
+            for i, line in enumerate(_ticks(dataset), 1):
+                stream.write(line)
+                if i == size:
+                    break
+        yield size, path, folder
+
+
+def _execute(exe, dataset, folder, name, flags, timeout_s, budgets):
+    """Use fresh paths so stale files cannot mask a missing audit. Timeout kills and waits for the child."""
+    folder.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=folder) as temp:
+        audit = Path(temp) / f'{name}.csv'
+        meta = audit.with_suffix('.json')
+        cmd = [str(exe), str(dataset), str(audit), *flags, '--meta-out', str(meta)]
+        start = time.perf_counter_ns()
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, errors='replace', timeout=timeout_s)
+        except subprocess.TimeoutExpired as exc:
+            raise TimeoutError(f'{folder}/{name}: TIMEOUT after {timeout_s:g}s, process terminated') from exc
+        elapsed = time.perf_counter_ns() - start
+        if proc.returncode:
+            raise RuntimeError(f'{name} exited with code {proc.returncode}: {proc.stderr.strip() or proc.stdout.strip()}')
+        if not audit.is_file() or not audit.stat().st_size:
+            raise RuntimeError(f'{name}: missing or empty audit CSV {audit.name}')
+        if not meta.is_file() and (folder / meta.name).exists():
+            raise RuntimeError(f'{name}: missing metadata, cannot reuse existing {meta.name}')
+        run = analyze_run(audit, meta if meta.is_file() else None, budgets)
+        audit.replace(folder / audit.name)
+        if meta.is_file():
+            meta.replace(folder / meta.name)
+    run.update(cli_wall_clock_ns=elapsed,
+               cli_wall_clock_throughput=run['events'] * 1e9 / elapsed if elapsed else None,
+               workload_args=flags)
+    return run
+
+
+def _workloads(source, profile, repeat, budget_us):
+    return [
         ('host_direct', ['direct', str(repeat), str(budget_us), source, '--risk-profile', profile]),
         ('host_stress', ['direct', str(repeat), str(budget_us), source, '--risk-profile', profile,
                          '--stress-workers', '2', '--stress-intensity', '50', '--stress-duration-ms', '5000']),
@@ -408,14 +564,87 @@ def run_host_suite(exe, input_csv, out_dir, source='synthetic', profile='default
         ('host_crisis', ['direct', '1', str(budget_us), source, '--risk-profile', profile,
                          '--replay-mode', 'crisis', '--burst-rate', '50000', '--burst-count', '16']),
     ]
-    for name, flags in workloads:
-        csv_out = out / f'{name}.csv'
-        meta_out = out / f'{name}.json'
-        cmd = [str(exe), str(input_csv), str(csv_out)] + flags + ['--meta-out', str(meta_out)]
-        res = subprocess.run(cmd, capture_output=True, text=True)
-        if res.returncode != 0:
-            raise RuntimeError(f'{name} failed ({res.returncode}): {res.stderr.strip()}')
-    return analyze_directory(out, budgets_us=budgets_us)
+
+
+def _size_metrics(run, previous):
+    values = {k: run[k] for k in ('throughput_ops_per_sec', 'derived_submission_throughput',
+                                   'cli_wall_clock_throughput', 'budget_violations')}
+    values.update({f'{key}_us': run['submit_latency_us'][key] for key in ('p50', 'p95', 'p99', 'max')})
+    # Signed change, not a speedup claim. A zero baseline has no percentage change.
+    change = {k: (v / previous[k] - 1) * 100 if previous.get(k) and v is not None else None
+              for k, v in values.items()}
+    return {**values, 'change_pct': change}
+
+
+def _save(path, summary):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(summary, indent=2, allow_nan=False), encoding='utf-8')
+
+
+def run_host_suite(exe, input_csv, out_dir, source='synthetic', profile='default', repeat=10,
+                   budget_us=1000, budgets_us=None, *, warmup_runs=0, timeout_s=300,
+                   sizes=None, run_id=None, direct_only=False):
+    """Exclude only complete warm-up invocations. FR-24 retains all orders within every run."""
+    if warmup_runs < 0 or not math.isfinite(timeout_s) or timeout_s <= 0:
+        raise ValueError('--warmup-runs must be nonnegative and --timeout-s finite and positive')
+    if run_id is not None and (sizes is None or not re.fullmatch(r'[A-Za-z0-9_-][A-Za-z0-9_.-]*', run_id)):
+        raise ValueError('--run-id requires --sizes and a single safe directory name')
+    budgets = budgets_us or DEFAULT_BUDGETS_US
+    provenance = _provenance(exe, input_csv)
+    binary = provenance['build_config']['binary_path']
+    workloads = _workloads(source, profile, repeat, budget_us)
+    if direct_only:
+        workloads = [item for item in workloads if item[0] == 'host_direct']
+    params = {'source': source, 'profile': profile, 'repeat': repeat, 'budget_us': budget_us,
+              'budgets_us': budgets, 'warmup_runs': warmup_runs, 'timeout_s': timeout_s,
+              'sizes': sizes, 'workloads': dict(workloads)}
+    out = Path(out_dir)
+    inputs = [(None, Path(input_csv), out)]
+    if sizes is not None:
+        run_id = run_id or datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
+        out = out / run_id
+        inputs = _matrix_inputs(input_csv, out, sizes, repeat)
+
+    measured, warmups, matrix, previous = {}, [], [], {}
+    for size, dataset, folder in inputs:
+        digest = sha256_file(dataset)
+        size_runs, size_warmups, metrics = {}, [], {}
+        for name, flags in workloads:
+            for index in range(warmup_runs + 1):
+                warming = index < warmup_runs
+                target = folder / 'warmups' / str(index + 1) if warming else folder
+                run = _execute(binary, dataset, target, name, flags, timeout_s, budgets)
+                if size and run['events'] != size * int(flags[1]):
+                    raise ValueError(f'{name}: audit count does not match {size} ticks × {flags[1]} repeats')
+                run.update(size=size, dataset_sha256=digest, artifact_dir=str(target.relative_to(Path(out_dir))))
+                if warming:
+                    size_warmups.append(run)
+                    continue
+                size_runs[name] = run
+                if size:
+                    metrics[name] = _size_metrics(run, previous.get(name, {}))
+        warmups.extend(size_warmups)
+        if size:
+            previous = metrics
+            matrix.append({'size': size, 'workloads': metrics})
+            part = _summary(size_runs, {}, budgets)
+            part.update(provenance, dataset_sha256=digest, source_dataset_sha256=provenance['dataset_sha256'],
+                        status='OK', run_id=run_id, size=size, transport='direct', workload=params,
+                        warmup_runs=warmup_runs, warmup_count=len(size_warmups), warmups=size_warmups)
+            _save(folder / 'summary.json', part)
+            for name, run in size_runs.items():
+                key = f'size_{size}/{name}'
+                measured[key] = dict(run, name=key)
+        else:
+            measured = dict(sorted(size_runs.items()))
+    summary = _summary(measured, {}, budgets)
+    summary.update(provenance, status='OK', run_id=run_id, transport='direct', workload=params,
+                   warmup_runs=warmup_runs, warmup_count=len(warmups), warmups=warmups,
+                   size_comparison=matrix)
+    if sizes is not None:
+        _save(out / 'summary.json', summary)
+    return summary
 
 
 def main():
@@ -440,19 +669,29 @@ def main():
     pr.add_argument('--repeat', type=int, default=10)
     pr.add_argument('--budget-us', type=int, default=1000)
     pr.add_argument('--budgets', default='50,100,250,500,1000')
+    pr.add_argument('--warmup-runs', type=int, default=0, help='Complete excluded CLI invocations per workload and size')
+    pr.add_argument('--timeout-s', type=float, default=300, help='Seconds per CLI invocation (default 300)')
+    pr.add_argument('--sizes', help='Comma-separated dataset prefix lengths in ticks, e.g. 1000,10000,100000')
+    pr.add_argument('--run-id', help='New matrix subdirectory name (default UTC timestamp)')
+    pr.add_argument('--direct-only', action='store_true', help='Run only the idle host_direct workload')
 
     a = p.parse_args()
-    budgets = [int(x.strip()) for x in a.budgets.split(',') if x.strip()]
     try:
+        budgets = [int(x.strip()) for x in a.budgets.split(',') if x.strip()]
         if a.cmd == 'analyze':
             summary = analyze_directory(a.input_dir, budgets, a.target_p99_us, a.min_sla_pct, p2d_dir=a.p2d_dir)
         else:
-            summary = run_host_suite(a.exe, a.input, a.out_dir, a.source, a.risk_profile, a.repeat, a.budget_us, budgets)
-        Path(a.output).parent.mkdir(parents=True, exist_ok=True)
-        Path(a.output).write_text(json.dumps(summary, indent=2), encoding='utf-8')
+            sizes = [int(x) for x in a.sizes.split(',')] if a.sizes is not None else None
+            summary = run_host_suite(a.exe, a.input, a.out_dir, a.source, a.risk_profile, a.repeat,
+                                     a.budget_us, budgets, warmup_runs=a.warmup_runs, timeout_s=a.timeout_s,
+                                     sizes=sizes, run_id=a.run_id, direct_only=a.direct_only)
+        _save(a.output, summary)
         passed = sum(1 for v in summary['verdicts'] if v['status'] == 'PASS')
         print(f"Analyzed {len(summary['runs'])} runs; verdicts {passed}/{len(summary['verdicts'])} PASS -> {a.output}")
     except (ValueError, OSError, RuntimeError) as exc:
+        if a.cmd == 'run':
+            status = 'TIMEOUT' if isinstance(exc, TimeoutError) else 'ERROR'
+            _save(a.output, {'status': status, 'error': str(exc), 'runs': [], 'verdicts': []})
         p.exit(1, f'{exc}\n')
 
 
