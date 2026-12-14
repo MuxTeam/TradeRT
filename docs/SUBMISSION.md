@@ -145,7 +145,7 @@ Open `examples/qnx_dashboard.html` offline in any modern browser. Full tutorial:
 ### Links
 - **Repository**: https://github.com/MuxTeam/TradeRT
 - **Codelab**: https://github.com/MuxTeam/TradeRT/blob/main/docs/CODELAB.md
-- **Demo Video** — `TODO before submit: replace with YouTube URL`
+- **[Demo Video](https://youtu.be/IekLi_1mI5s?si=M61QuXI97lb3O7qC)**
 
 ---
 
