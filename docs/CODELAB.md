@@ -5,9 +5,8 @@
 This hands-on English tutorial walks QNX developers through building **TradeRT BlackBox**, running controlled QNX priority-inheritance experiments, integrating the zero-allocation `FlightRecorder` into a non-financial IPC application, diagnosing real-time incidents, creating portable synthetic reproduction packages, validating before/after fixes, and interpreting evidence honestly.
 
 > **Honest Verification & Scope Disclosure**:
-> - **Host-verified today (public-safe synthetic data)**: C++17 engine, `FlightRecorder`, `scripts/blackbox.py`, `scripts/advise_config.py`, `scripts/reproduce.py --mode host`, and the 13-section offline dashboard (`examples/qnx_dashboard.html`).
-> - **Previously verified on QNX 8.0.0 x86_64 (QEMU 11.1.0 TCG, 2 vCPU)**: Native IPC (`ChannelCreate`/`MsgSend`/`MsgReceive`/`MsgReply`), 5× priority inheritance (`670.4` vs `3.8` misses), 4-way scheduling matrix, `tradert_riskd` separate-process isolation, `tradert_watchdog` pulse/timer fault detection, `TimerTimeout` fail-closed protection, `tracelogger` kernel traces, and `ipc_ping_demo --native` (`5,000` pings, `0` misses).
-> - **Cross-compiled for QNX x86_64, pending live QNX runtime authorization**: Phase 3.1/4 live target runs (`FR-34` live latch, `FR-38` durable restart, `FR-43`/`FR-48` live QNX BlackBox capture).
+> - **Host-verified (public-safe synthetic data)**: C++17 engine, `FlightRecorder`, `scripts/blackbox.py`, `scripts/advise_config.py`, `scripts/reproduce.py --mode host`, and the 13-section offline dashboard (`examples/qnx_dashboard.html`).
+> - **Live-verified on QNX 8.0.0 x86_64 (QEMU 11.1.0 TCG, 2 vCPU — all 48/48 FRs)**: Native IPC (`ChannelCreate`/`MsgSend`/`MsgReceive`/`MsgReply`), newly verified 2026-12-14 10-run Priority Inheritance suite with full 1,000,000-row CSV decision-sequence verification (`844.6 → 13.8` misses `-98.37%`, `418.77 → 91.50 µs` p99 `-78.15%`, `+268.79%` ops/s; distinct from earlier Phase 3 JSON-only baseline `670.4 → 3.8` misses), 4-way scheduling matrix, `tradert_riskd` isolation, FR-34 `tradert_watchdog` + enforced latch (`0` post-halt fills), FR-38 durable journal restart recovery, FR-41 `reproduce.py --mode qnx` (`PASS`), FR-43/48 live QNX `FlightRecorder` (`~252–297 ns/event`), `TimerTimeout`, `tracelogger`, and `ipc_ping_demo --native`.
 > - **No hard-real-time guarantees from QEMU TCG** and **no live trading / profitability claims**.
 
 ---
@@ -62,16 +61,16 @@ python scripts/verify_host.py
 ## 4. Priority Inheritance Experiment (FR-36)
 Under 2-worker 90% CPU stress (`rr:14`) with a high-priority client (`rr:18`) and default server (`rr:10`), disabling QNX priority inheritance via `--fixed-priority` (`_NTO_CHF_FIXED_PRIORITY`) induces classic priority inversion.
 
-Across **5 interleaved repetitions** on **QNX 8.0.0 x86_64 (QEMU TCG, 100,000 events)**:
+Across **5 interleaved repetitions** on **QNX 8.0.0 x86_64 (QEMU TCG, 100,000 events)** — **Newly Verified 2026-12-14 10-Run Experiment** (full 1,000,000-row CSV decision-sequence SHA-256 `8cb1dafaabec02b8...` + dataset SHA-256 `969367536104c52e...` verified):
 | Metric (Mean ± SD) | Fixed Priority (`_NTO_CHF_FIXED_PRIORITY`) | Native Priority Inheritance | Delta |
 |---|---:|---:|---:|
 | Observed Server Priority | `10..10` | `18..18` (inherited) | Elevated during IPC |
-| Deadline Misses (`1000 µs`) | `670.4 ± 57.3` | `3.8 ± 1.6` | **`-99.43%`** |
-| Submit `p99` Latency | `151.69 ± 17.16 µs` | `54.80 ± 9.35 µs` | **`-63.87%`** |
-| Submit `max` Latency | `21,994.7 ± 5,442.5 µs` | `2,226.8 ± 977.0 µs` | **`-89.88%`** |
-| Throughput | `17,789 ± 3,273 ops/s` | `66,042 ± 3,300 ops/s` | **`+271.26%`** |
+| Deadline Misses (`1000 µs`) | `844.6 ± 113.4` | `13.8 ± 9.1` | **`-98.37%`** |
+| Submit `p99` Latency | `418.77 ± 194.47 µs` | `91.50 ± 18.48 µs` | **`-78.15%`** |
+| Submit `max` Latency | `20,482.6 ± 2,007.5 µs` | `3,270.7 ± 1,080.9 µs` | **`-84.03%`** |
+| Throughput | `14,022 ± 2,436 ops/s` | `51,711 ± 4,883 ops/s` | **`+268.79%`** |
 
-*(Prior 4-way scheduling runs also showed that elevating only the server to `rr:15` while leaving the client at `10` did **not** improve misses: `888.6` vs `875.8` misses. Never assume priority tuning helps without measuring.)*
+*(Historical Phase 3 JSON-only baseline on 2026-12-13 without retained per-row CSVs measured `670.4 → 3.8` misses `-99.43%`, `151.69 → 54.80 µs` p99 `-63.87%`, and `17,789 → 66,042 ops/s` `+271.26%`. Prior 4-way scheduling runs also showed that elevating only the server to `rr:15` while leaving the client at `10` did **not** improve misses: `888.6` vs `875.8` misses.)*
 
 ---
 

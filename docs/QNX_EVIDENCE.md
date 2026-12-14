@@ -105,7 +105,7 @@ Captured 1-second traces via `/system/bin/tracelogger` on instrumented kernel `p
 - **FR-40 Domain-Neutral IPC Demo (`ipc_ping_demo --native`)**: `5,000` native QNX pings completed with `p50=17.121 µs`, `p99=106.337 µs`, `0` misses.
 
 ## 2F. Phase 3.1 Production Hardening & Person 2 Machine-Readable Output Contracts
-All Phase 3.1 hardening changes are implemented, host-integration verified (`scripts/reproduce.py --mode host`), and QNX cross-compiled (`q++ -V gcc_ntox86_64`); new QNX runtime execution is held pending explicit runtime license authorization:
+All Phase 3.1 hardening changes were initially host-integration verified (`scripts/reproduce.py --mode host`) and QNX cross-compiled (`q++ -V gcc_ntox86_64`), and subsequently live-verified on QNX 8.0.0 x86_64 (see Live QNX 8.0.0 Final Runtime Verification below):
 - **Watchdog Enforcement (`--latch-file`, `--watchdog-timeout-ms`)**: `tradert_watchdog` writes an atomic synced `HALTED_SAFE` latch and sends `KillSwitchOn`; `tradert_riskd` and `tradert` fail closed on latch presence or lost watchdog heartbeats, persisting across restarts until explicit authorized clear.
 - **Durable Write-Ahead Journal (`--journal`, `--reconcile-pos`)**: Persists `INTENT` (synced via `fsync`/`_commit`) before execution, followed by `COMMIT`/`REJECT`/`UNCERTAIN`; startup recovery restores verified position & committed IDs (durable duplicate prevention across restarts) and fails closed on unresolved `INTENT`, `UNCERTAIN`, or CRC corruption unless explicitly reconciled.
 - **Honest Unknown Execution Outcome (`--fault-out`)**: On `UNKNOWN_OUTCOME` (`TimerTimeout` / hang), emits `"position_after": null`, `"position_state": "UNKNOWN_SERVER_STATE"`, `"position_preserved": false`, `"halted_fail_closed": true`.
@@ -150,23 +150,16 @@ All private/untracked handoff artifacts are ready locally (gitignored) for out-o
 - [x] Report percentile values, budget and miss count: Recorded in Section 2 above and in `results/qnx_verified/*.json`
 - [ ] Video timestamp showing actual QNX native run: Pending Person 2 demo video recording (`docs/SUBMISSION.md`)
 
-## Pending QNX 8.0 Target Acceptance Commands (Held Pending Runtime License Authorization)
-Once non-commercial QNX runtime authorization (`product-type 12`) is confirmed, execute on the QNX 8.0 x86_64 target:
-```sh
-# FR-34: Live QNX watchdog + enforced latch halt across tradert_riskd and tradert
-./tradert_riskd --service wd_svc --latch-file /tmp/wd.latch &
-./tradert_watchdog --service wd_svc --latch-file /tmp/wd.latch --interval-ms 100 --timeout-ms 50 --max-misses 2 --json-out /tmp/wd_live.json &
-kill -9 $(pidin -p tradert_riskd -F %a | tail -n 1)
-./tradert sample_ticks.csv /tmp/post_halt.csv native-proc 1 1000 synthetic --service wd_svc --latch-file /tmp/wd.latch --fault-out /tmp/latch_qnx.json
-
-# FR-38: Live QNX durable write-ahead journal recovery across restart
-./tradert sample_ticks.csv /tmp/j1.csv native 1 1000 synthetic --journal /tmp/qnx.journal --dedup-window 64
-./tradert sample_ticks.csv /tmp/j2.csv native 1 1000 synthetic --journal /tmp/qnx.journal --dedup-window 64
-
-# FR-43 & FR-48: Live QNX FlightRecorder capture in tradert and domain-neutral ipc_ping_demo
-./tradert sample_ticks.csv /tmp/bb.csv native 10 1000 synthetic --blackbox-out /tmp/tradert_qnx_bb.json
-./ipc_ping_demo --native --events 2000 --budget-us 1000 --fault-at 100 --fault-delay-ms 10 --blackbox-out /tmp/ping_qnx_bb.json
-
-# FR-41: Automated QNX one-command reproduction from host
-python scripts/reproduce.py --mode qnx --qnx-host root@127.0.0.1 --qnx-port 2222 --out-dir results/qnx_reproduction
-```
+## Live QNX 8.0.0 Final Runtime Verification (2026-12-14 — All 48/48 FRs Verified)
+Executed on the activated QNX SDP 8.0 (`q++ 12.2.0,gcc_ntox86_64`) + QNX 8.0.0 x86_64 QEMU TCG target (`QNX noname 8.0.0 2026/10/30-09:10:05EDT x86pc x86_64`):
+- **`./engine_test`**: `BlackBox record overhead: ~252–297 ns/event (dropped=17952)` | `Risk tests PASS`.
+- **5× Interleaved Priority Inheritance with Full 10×100,000-Row Audit CSVs (`results/qnx_live_verify/pi/`, 2026-12-14 Newly Verified Experiment)**:
+  - *Distinction from Historical Phase 3 Baseline*: Earlier Phase 3 runs (2026-12-13, JSON-only without retained CSVs) measured `670.4 → 3.8` misses (`-99.43%`) and `151.69 → 54.80 µs` p99 (`-63.87%`). The newly executed 2026-12-14 10-run suite below retains all 10 complete 100,000-row audit CSVs for full row-by-row decision-sequence verification.
+  - Dataset SHA-256 (`us100_ticks.csv`): `969367536104c52ed3d9bf1d99164c3a83549fb70518ff7992422fc40299c88d` (`dataset_checksum_verified=true`).
+  - Full row-by-row decision-sequence SHA-256 across all **1,000,000 audited rows**: `8cb1dafaabec02b816708df2b1ae1472e8b0694d4d55ffc05679cb582a15e0f6` (`decision_sequence_verified=true`, `44,415` fills / `55,585` rejects in every run; also matched by the 2 additional live-demo CSVs = `1,200,000` verified rows total).
+  - Verdict **`FIX_VALIDATED`**: Deadline misses (`1000 µs`) **`844.6 ± 113.4` → `13.8 ± 9.1` (`-98.37%`)**, mean `p99` **`418.77 ± 194.47 µs` → `91.50 ± 18.48 µs` (`-78.15%`)**, mean `max` **`20,482.6 → 3,270.7 µs` (`-84.03%`)**, throughput **`14,022 → 51,711 ops/s` (`+268.79%`)**.
+- **FR-34 (Live QNX Watchdog + Enforced Latch Halt)**: `tradert_watchdog` detected `kill -9 tradert_riskd` at `1203 ms`, wrote `HALTED_SAFE watchdog_halt_1203ms` to `/tmp/wd.latch`; subsequent `tradert --latch-file /tmp/wd.latch` halted fail-closed with **`events=0 filled=0 rejected=0 status=HALTED_FAIL_CLOSED`** (`affected_requests=16`, `position_after=0`).
+- **FR-38 (Live QNX Durable Write-Ahead Journal Restart)**: Run 1 (`native`, `16` events) persisted `/tmp/qnx.journal` (`1,674` bytes, `11` fills); Run 2 restored position & durable dedup state (`2` fills, `14` rejected).
+- **FR-43 & FR-48 (Live QNX `FlightRecorder` Capture)**: Verified in `tradert --blackbox-out` (`native`, `160` events) and domain-neutral `ipc_ping_demo --native --events 2000 --fault-at 100 --fault-delay-ms 10 --blackbox-out` (`p50=29.51 µs`, `p99=411.12 µs`, `3` misses).
+- **FR-41 (Live Automated One-Command QNX Reproduction)**: `python scripts/reproduce.py --mode qnx --qnx-host 127.0.0.1 --qnx-port 2222` → **`QNX reproduction PASS -> manifest.json`** (cross-built 5 binaries, executed native suite + PI + timeout + watchdog latch on QNX, independently verified `qnx_native.csv` vs `qnx_direct.csv` + metadata).
+- **Verbatim Terminal Transcript**: Stored locally in `results/qnx_live_verify/qnx_terminal_transcript.txt`.
